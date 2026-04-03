@@ -45,25 +45,29 @@ class Visualizer:
             plt.show()
 
     @staticmethod
-    def plot_average_xrd(twotheta, avg_intensity, median=None, q1=None, q3=None, individual_intensities=None, save_path=None):
-        """Plots the averaged XRD pattern, median, Q1, Q3, overlaying individual runs."""
+    def plot_average_xrd(twotheta, avg_intensity, median=None, q1=None, q3=None, individual_intensities=None, reference_data=None, save_path=None):
+        """Plots the averaged XRD pattern, median, Q1, Q3, overlaying individual runs and an optional reference."""
         plt.figure(figsize=(10, 5))
 
         if individual_intensities is not None:
             for intensity in individual_intensities:
                 plt.plot(twotheta, intensity, color='gray', alpha=0.15, linewidth=0.8)
 
-        plt.plot(twotheta, avg_intensity, color='blue', linewidth=2, label='Average')
+        plt.plot(twotheta, avg_intensity, color='blue', linewidth=2, label='Average Calculated')
+
+        if reference_data is not None:
+            ref_twotheta, ref_intensity = reference_data
+            plt.plot(ref_twotheta, ref_intensity, color='red', linestyle='--', linewidth=1.5, alpha=0.8, label='Reference')
 
         if median is not None:
-            plt.plot(twotheta, median, color='red', linestyle='--', linewidth=1.5, label='Median')
+            plt.plot(twotheta, median, color='red', linestyle='-.', linewidth=1.5, label='Median')
         if q1 is not None and q3 is not None:
             plt.plot(twotheta, q1, color='green', linestyle=':', linewidth=1.2, label='1st Quartile (Q1)')
             plt.plot(twotheta, q3, color='purple', linestyle=':', linewidth=1.2, label='3rd Quartile (Q3)')
 
         plt.xlabel(r"$2\theta$ (degrees)")
         plt.ylabel("Intensity (a.u.)")
-        plt.title("Calculated XRD Pattern (Quartile Stats)")
+        plt.title("Calculated XRD Pattern")
         plt.legend()
         plt.grid(axis='x', alpha=0.5)
         plt.tight_layout()
