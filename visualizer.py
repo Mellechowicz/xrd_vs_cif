@@ -116,3 +116,44 @@ class Visualizer:
         else:
             plt.show()
 
+    @staticmethod
+    def plot_sort_visualization(original_struct, sorted_struct, save_path=None):
+        orig_elements = [site.species_string for site in original_struct]
+        sorted_elements = [site.species_string for site in sorted_struct]
+
+        # Preserve ordering to map consistent colors
+        unique_elements = list(dict.fromkeys(orig_elements))
+        cmap = plt.get_cmap('tab10')
+        el_to_color = {el: cmap(i % 10) for i, el in enumerate(unique_elements)}
+
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 4))
+
+        # Plot the Original Element Sequence
+        for i, el in enumerate(orig_elements):
+            ax1.axvspan(i, i+1, facecolor=el_to_color[el], edgecolor='none')
+        ax1.set_xlim(0, len(orig_elements))
+        ax1.set_title("Original POSCAR Sequence (Scattered)")
+        ax1.set_yticks([])
+        ax1.set_xticks([])
+
+        # Plot the Sorted Element Sequence
+        for i, el in enumerate(sorted_elements):
+            ax2.axvspan(i, i+1, facecolor=el_to_color[el], edgecolor='none')
+        ax2.set_xlim(0, len(sorted_elements))
+        ax2.set_title("Sorted POSCAR Sequence (Grouped)")
+        ax2.set_yticks([])
+        ax2.set_xlabel("Atom Sequence Index (Line number in POSCAR)")
+
+        # Create a unified legend
+        handles = [plt.Rectangle((0, 0), 1, 1, color=el_to_color[el]) for el in unique_elements]
+        fig.legend(handles, unique_elements, loc='center right', title="Elements")
+
+        # Adjust layout to make room for legend
+        plt.subplots_adjust(right=0.88, top=0.9, hspace=0.3)
+
+        if save_path:
+            plt.savefig(save_path, dpi=300)
+            plt.close()
+        else:
+            plt.show()
+

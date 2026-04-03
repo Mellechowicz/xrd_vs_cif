@@ -46,6 +46,9 @@ class CLIParser:
         self.parser.add_argument("--sigma", type=float, default=0.15,
                                  help="Gaussian smearing width (sigma) for the XRD profile. Larger values create broader peaks (default: 0.15).")
 
+        self.parser.add_argument("-v", "--vis", action="store_true",
+                                 help="Trigger visualizer output (e.g., to visualize the sorting process in 'sort' mode).")
+
     def parse_args(self):
         return self.parser.parse_args()
 

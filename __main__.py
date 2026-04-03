@@ -192,5 +192,40 @@ def main():
         XRDCompareVisualizer.plot_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
         print(f"Saved comparison plot to {plot_path}")
 
+    elif args.mode == "sort":
+        from pymatgen.analysis.structure_matcher import StructureMatcher
+
+        if not args.input:
+            print("Error: Input POSCAR file required for 'sort'.")
+            return
+
+        print(f"Reading and Sorting POSCAR: {args.input[0]}")
+        original_struct = VaspIO.read_poscar(args.input[0])
+
+        # get_sorted_structure groups identical atomic species perfectly
+        sorted_struct = original_struct.get_sorted_structure()
+
+        out_file = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_sorted.vasp")
+        VaspIO.write_poscar(sorted_struct, out_file)
+        print(f"Sorted POSCAR successfully saved to {out_file}")
+
+        print("Verifying structural integrity...")
+        # attempt_supercell=False, primitive_cell=False to force exact cell matching
+        matcher = StructureMatcher(primitive_cell=False, scale=False, attempt_supercell=False)
+        is_same = matcher.fit(original_struct, sorted_struct)
+
+        if is_same:
+            print("=> Verification SUCCESS: The original and sorted POSCARs physically represent the exact same supercell.")
+        else:
+            print("=> [ERROR] Verification FAILED: The structures are physically different.")
+
+        # Trigger Visualizer if flag is present
+        if getattr(args, 'vis', False):
+            print("Generating sort visualization...")
+            plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_sort_vis.png")
+            Visualizer.plot_sort_visualization(original_struct, sorted_struct, save_path=plot_path)
+            print(f"Sort visualization saved to {plot_path}")
+
 if __name__ == "__main__":
     main()
+
