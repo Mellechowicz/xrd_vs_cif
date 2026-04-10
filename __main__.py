@@ -2,7 +2,7 @@ import os
 import random
 import numpy as np
 from cli import CLIParser
-from structure_io import CifIO, VaspIO, VasprunParser
+from structure_io import CifIO,VaspIO,VasprunParser
 from randomizer import StructureRandomizer
 from penalty import PenaltyCalculator
 from visualizer import Visualizer
@@ -100,16 +100,6 @@ def main():
         print(f"Calculating XRD patterns for {len(args.input)} file(s) at {args.wavelength} A...")
         analyzer = XRDAnalyzer(wavelength=args.wavelength)
 
-        if args.max_2theta is not None:
-            max_2theta = args.max_2theta
-        else:
-            d_min = 1.0
-            ratio = args.wavelength / (2.0 * d_min)
-            if ratio >= 1.0:
-                max_2theta = 180.0
-            else:
-                max_2theta = np.degrees(np.arcsin(ratio)) * 2.0
-
         all_intensities = []
         twotheta_grid = None
 
@@ -117,9 +107,8 @@ def main():
             struct = VaspIO.read_poscar(fp)
             grid, intensity = analyzer.get_smeared_profile(
                 struct,
-                two_theta_range=(0, max_2theta),
-                step=args.step_size,
-                sigma=args.sigma
+                step=getattr(args, 'step_size', 0.05),
+                sigma=getattr(args, 'sigma', 0.15)
             )
 
             if twotheta_grid is None:
@@ -129,25 +118,15 @@ def main():
         # Calculate Average
         avg_intensity = np.mean(all_intensities, axis=0)
 
-        reference_data = None
-        if getattr(args, 'reference', None):
-            ref_raw = np.loadtxt(args.reference)
-            ref_raw = ref_raw[ref_raw[:, 0] <= max_2theta]
-            max_ref = np.max(ref_raw[:, 1])
-            if max_ref > 0:
-                ref_raw[:, 1] = (ref_raw[:, 1] / max_ref) * 100
-            reference_data = (ref_raw[:, 0], ref_raw[:, 1])
-
         # Save visual plot
         plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_xrd.png")
-        Visualizer.plot_average_xrd(twotheta_grid, avg_intensity, individual_intensities=all_intensities, reference_data=reference_data, save_path=plot_path)
+        Visualizer.plot_average_xrd(twotheta_grid, avg_intensity, individual_intensities=all_intensities, save_path=plot_path)
 
         # Save raw data to txt
         data_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_xrd_avg.txt")
         np.savetxt(data_path, np.column_stack((twotheta_grid, avg_intensity)), header="2Theta   Avg_Intensity", fmt="%.4f")
 
         print(f"XRD calculations complete. Plot saved to {plot_path} and data to {data_path}")
-
     elif args.mode == "compare_xrd":
         from xrd_compare import XRDSpectrum, XRDComparator, XRDCompareVisualizer
 
@@ -181,8 +160,8 @@ def main():
 
         # Apply the speed-up parameters here
         sim_twotheta, sim_intensity = analyzer.get_smeared_profile(
-                struct,
-                two_theta_range=(0, max_2theta),
+                struct, 
+                two_theta_range=(0, max_2theta), 
                 step=args.step_size,
                 sigma=args.sigma
                 )
@@ -213,40 +192,5 @@ def main():
         XRDCompareVisualizer.plot_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
         print(f"Saved comparison plot to {plot_path}")
 
-    elif args.mode == "sort":
-        from pymatgen.analysis.structure_matcher import StructureMatcher
-
-        if not args.input:
-            print("Error: Input POSCAR file required for 'sort'.")
-            return
-
-        print(f"Reading and Sorting POSCAR: {args.input[0]}")
-        original_struct = VaspIO.read_poscar(args.input[0])
-
-        # get_sorted_structure groups identical atomic species perfectly
-        sorted_struct = original_struct.get_sorted_structure()
-
-        out_file = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_sorted.vasp")
-        VaspIO.write_poscar(sorted_struct, out_file)
-        print(f"Sorted POSCAR successfully saved to {out_file}")
-
-        print("Verifying structural integrity...")
-        # attempt_supercell=False, primitive_cell=False to force exact cell matching
-        matcher = StructureMatcher(primitive_cell=False, scale=False, attempt_supercell=False)
-        is_same = matcher.fit(original_struct, sorted_struct)
-
-        if is_same:
-            print("=> Verification SUCCESS: The original and sorted POSCARs physically represent the exact same supercell.")
-        else:
-            print("=> [ERROR] Verification FAILED: The structures are physically different.")
-
-        # Trigger Visualizer if flag is present
-        if getattr(args, 'vis', False):
-            print("Generating sort visualization...")
-            plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_sort_vis.png")
-            Visualizer.plot_sort_visualization(original_struct, sorted_struct, save_path=plot_path)
-            print(f"Sort visualization saved to {plot_path}")
-
 if __name__ == "__main__":
     main()
-
