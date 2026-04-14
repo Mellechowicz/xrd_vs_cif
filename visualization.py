@@ -3,14 +3,14 @@ import numpy as np
 
 class XRDColorScheme:
     """Unified color definitions for XRD visualizations."""
-    REFERENCE = 'blue'
-    CALCULATED = 'red'
-    INDIVIDUAL = 'gray'
-    PEAK_REF = 'darkblue'
-    PEAK_SIM = 'darkred'
-    MEDIAN = 'black'
-    Q1 = 'green'
-    Q3 = 'purple'
+    REFERENCE = '#00693c'   # Dartmouth Green
+    CALCULATED = '#a71930'  # Madder Lake
+    INDIVIDUAL = '#1e1e1e'  # Dark Gray/Black for individual intensity runs
+    PEAK_REF = '#004d2c'    # Darker Green
+    PEAK_SIM = '#7a1223'    # Darker Red
+    MEDIAN = '#1e1e1e'      # Consistent neutral for median
+    Q1 = '#4d9677'          # Lighter Green tint
+    Q3 = '#c15e6e'          # Lighter Red tint
 
 class Visualizer:
     @staticmethod
