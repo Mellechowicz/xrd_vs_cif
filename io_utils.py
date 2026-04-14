@@ -13,7 +13,7 @@ class StructureIO:
     def read_poscar(filepath: str) -> Structure: return Poscar.from_file(filepath).structure
 
     @staticmethod
-    def write_poscar(structure: Structure, filepath: str): Poscar(structure).write_file(filepath)
+    def write_poscar(structure: Structure, filepath: str): Poscar(structure.get_sorted_structure()).write_file(filepath)
 
 class VasprunParser:
     def __init__(self, filepaths: list):
