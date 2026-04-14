@@ -58,6 +58,8 @@ def main():
         analyzer = XRDAnalyzer(wavelength=args.wavelength)
         all_intensities = []
         twotheta_grid = None
+        d_min = 1.0
+        ratio = args.wavelength / (2.0 * d_min)
         max_2theta = args.max_2theta if args.max_2theta is not None else (180.0 if ratio >= 1.0 else np.degrees(np.arcsin(ratio)) * 2.0)
         print(f"Dynamic max 2-theta set to {max_2theta:.2f}°")
 
