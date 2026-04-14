@@ -5,7 +5,7 @@ setup(
         version="1.0.0",
         # List all the python files in your directory (without the .py extension)
         py_modules=[
-            "__main__",
+            "main",
             "__init__",
             "cli",
             "io_utils",
@@ -16,7 +16,7 @@ setup(
         # This is the magic part that creates the bash command
         entry_points={
             "console_scripts": [
-                "xrd_comparator=__main__:main",
+                "xrd_comparator=main:main",
                 ],
             },
         # Ensure dependencies are installed automatically
