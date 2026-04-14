@@ -49,6 +49,9 @@ class CLIParser:
         self.parser.add_argument("-v", "--vis", action="store_true",
                                  help="Trigger visualizer output (e.g., to visualize the sorting process in 'sort' mode).")
 
-    def parse_args(self):
-        return self.parser.parse_args()
+        self.parser.add_argument("--bg_sub", type=float, default=None,
+                                 help="Constant to subtract from reference XRD (clips at 0). Auto-calculated if not set.")
+
+def parse_args(self):
+    return self.parser.parse_args()
 
