@@ -76,8 +76,18 @@ def main():
 
         avg_intensity = np.mean(all_intensities, axis=0)
 
+        if getattr(args, 'reference', None):
+            ref_data = np.loadtxt(args.reference)
+            ref_data = ref_data[ref_data[:, 0] <= max_2theta]
+            # Auto-detect baseline using the 5th percentile if not provided by user
+            bg_val = args.bg_sub if args.bg_sub is not None else np.percentile(ref_data[:, 1], 5)
+            if args.bg_sub is None:
+                print(f"Auto-detected background level: {bg_val:.4f}")
+            ref_spec = XRDSpectrum(ref_data[:, 0], np.clip(ref_data[:, 1] - bg_val, 0, None), label="Reference/Experiment")
+
+
         plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_xrd.png")
-        Visualizer.plot_average_xrd(twotheta_grid, avg_intensity, individual_intensities=all_intensities, save_path=plot_path)
+        Visualizer.plot_average_xrd(twotheta_grid, avg_intensity, individual_intensities=all_intensities, save_path=plot_path, reference_data=(ref_spec.twotheta,ref_spec.intensity) if getattr(args, 'reference', None) else None)
 
         data_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_xrd_avg.txt")
         np.savetxt(data_path, np.column_stack((twotheta_grid, avg_intensity)), header="2Theta   Avg_Intensity", fmt="%.4f")
@@ -97,7 +107,7 @@ def main():
         ref_data = ref_data[ref_data[:, 0] <= max_2theta]
 
         # Auto-detect baseline using the 5th percentile if not provided by user
-        bg_val = args.bg_sub if args.bg_sub is None else np.percentile(ref_data[:, 1], 5)
+        bg_val = args.bg_sub if args.bg_sub is not None else np.percentile(ref_data[:, 1], 5)
         if args.bg_sub is None:
             print(f"Auto-detected background level: {bg_val:.4f}")
 
