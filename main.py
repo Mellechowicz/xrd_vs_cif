@@ -53,7 +53,7 @@ def main():
             Visualizer.plot_dos(data[0]["dos"], save_path=f"{args.output}_dos.png")
         print("Plots generated successfully.")
 
-    elif args.mode == "xrd":
+    elif args.mode == "xrd_stat":
         print(f"Calculating XRD patterns for {len(args.input)} file(s) at {args.wavelength} A...")
         analyzer = XRDAnalyzer(wavelength=args.wavelength)
         all_intensities = []
@@ -83,7 +83,7 @@ def main():
         np.savetxt(data_path, np.column_stack((twotheta_grid, avg_intensity)), header="2Theta   Avg_Intensity", fmt="%.4f")
         print(f"XRD calculations complete. Plot saved to {plot_path} and data to {data_path}")
 
-    elif args.mode == "compare_xrd":
+    elif args.mode == "xrd_compare":
         if not getattr(args, 'reference', None):
             print("Error: --reference file required for compare_xrd.")
             return
