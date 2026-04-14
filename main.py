@@ -95,7 +95,13 @@ def main():
 
         ref_data = np.loadtxt(args.reference)
         ref_data = ref_data[ref_data[:, 0] <= max_2theta]
-        ref_spec = XRDSpectrum(ref_data[:, 0], ref_data[:, 1], label="Reference/Experiment")
+
+        # Auto-detect baseline using the 5th percentile if not provided by user
+        bg_val = args.bg_sub if args.bg_sub is None else np.percentile(ref_data[:, 1], 5)
+        if args.bg_sub is None:
+            print(f"Auto-detected background level: {bg_val:.4f}")
+
+        ref_spec = XRDSpectrum(ref_data[:, 0], np.clip(ref_data[:, 1] - bg_val, 0, None), label="Reference/Experiment")
 
         struct = StructureIO.read_poscar(args.input[0])
         sim_twotheta, sim_intensity = XRDAnalyzer(wavelength=args.wavelength).get_smeared_profile(
