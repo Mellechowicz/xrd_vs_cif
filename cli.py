@@ -52,6 +52,6 @@ class CLIParser:
         self.parser.add_argument("--bg_sub", type=float, default=None,
                                  help="Constant to subtract from reference XRD (clips at 0). Auto-calculated if not set.")
 
-def parse_args(self):
-    return self.parser.parse_args()
+    def parse_args(self):
+        return self.parser.parse_args()
 
