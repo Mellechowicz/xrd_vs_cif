@@ -1,6 +1,17 @@
 import matplotlib.pyplot as plt
 import numpy as np
 
+class XRDColorScheme:
+    """Unified color definitions for XRD visualizations."""
+    REFERENCE = 'blue'
+    CALCULATED = 'red'
+    INDIVIDUAL = 'gray'
+    PEAK_REF = 'darkblue'
+    PEAK_SIM = 'darkred'
+    MEDIAN = 'black'
+    Q1 = 'green'
+    Q3 = 'purple'
+
 class Visualizer:
     @staticmethod
     def _handle_save(save_path=None):
@@ -46,18 +57,18 @@ class Visualizer:
         plt.figure(figsize=(10, 5))
         if individual_intensities is not None:
             for intensity in individual_intensities:
-                plt.plot(twotheta, intensity, color='gray', alpha=0.15, linewidth=0.8)
+                plt.plot(twotheta, intensity, color=XRDColorScheme.INDIVIDUAL, alpha=0.15, linewidth=0.8)
 
-        plt.plot(twotheta, avg_intensity, color='blue', linewidth=2, label='Average Calculated')
+        plt.plot(twotheta, avg_intensity, color=XRDColorScheme.CALCULATED, linewidth=2, label='Average Calculated')
 
         if reference_data is not None:
             ref_twotheta, ref_intensity = reference_data
-            plt.plot(ref_twotheta, ref_intensity, color='red', linestyle='--', linewidth=1.5, alpha=0.8, label='Reference')
+            plt.plot(ref_twotheta, ref_intensity, color=XRDColorScheme.REFERENCE, linestyle='--', linewidth=1.5, alpha=0.8, label='Reference')
 
-        if median is not None: plt.plot(twotheta, median, color='red', linestyle='-.', linewidth=1.5, label='Median')
+        if median is not None: plt.plot(twotheta, median, color=XRDColorScheme.MEDIAN, linestyle='-.', linewidth=1.5, label='Median')
         if q1 is not None and q3 is not None:
-            plt.plot(twotheta, q1, color='green', linestyle=':', label='1st Quartile (Q1)')
-            plt.plot(twotheta, q3, color='purple', linestyle=':', label='3rd Quartile (Q3)')
+            plt.plot(twotheta, q1, color=XRDColorScheme.Q1, linestyle=':', label='1st Quartile (Q1)')
+            plt.plot(twotheta, q3, color=XRDColorScheme.Q3, linestyle=':', label='3rd Quartile (Q3)')
 
         plt.xlabel(r"$2\theta$ (degrees)")
         plt.ylabel("Intensity (a.u.)")
@@ -70,10 +81,10 @@ class Visualizer:
     def plot_xrd_comparison(spec_ref, spec_sim, results: dict, save_path: str = None, opt_vol_ratio: float = None):
         """Replaces XRDCompareVisualizer."""
         plt.figure(figsize=(12, 6))
-        plt.plot(spec_ref.twotheta, spec_ref.intensity, label=f"{spec_ref.label} (Profile)", color='blue', alpha=0.7)
-        plt.plot(spec_sim.twotheta, spec_sim.intensity, label=f"{spec_sim.label} (Profile)", color='red', alpha=0.7, linestyle='--')
-        plt.scatter(spec_ref.peaks_2theta, spec_ref.peaks_intensity, color='darkblue', marker='v', zorder=5)
-        plt.scatter(spec_sim.peaks_2theta, spec_sim.peaks_intensity, color='darkred', marker='^', zorder=5)
+        plt.plot(spec_ref.twotheta, spec_ref.intensity, label=f"{spec_ref.label} (Profile)", color=XRDColorScheme.REFERENCE, alpha=0.7)
+        plt.plot(spec_sim.twotheta, spec_sim.intensity, label=f"{spec_sim.label} (Profile)", color=XRDColorScheme.CALCULATED, alpha=0.7, linestyle='--')
+        plt.scatter(spec_ref.peaks_2theta, spec_ref.peaks_intensity, color=XRDColorScheme.PEAK_REF, marker='v', zorder=5)
+        plt.scatter(spec_sim.peaks_2theta, spec_sim.peaks_intensity, color=XRDColorScheme.PEAK_SIM, marker='^', zorder=5)
 
         title = f"XRD Comparison\nOverall Match Probability: {results['overall_match_probability']:.2%}"
         if opt_vol_ratio is not None: title += f" (Opt. Vol Ratio: {opt_vol_ratio:.3f})"
