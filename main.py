@@ -1,0 +1,127 @@
+import os
+import numpy as np
+from cli import CLIParser
+from io_utils import StructureIO, VasprunParser
+from structure_ops import StructureOps, StructureAnalyzer
+from visualization import Visualizer
+from xrd import XRDAnalyzer, XRDSpectrum, XRDComparator
+
+def main():
+    cli = CLIParser()
+    args = cli.parse_args()
+
+    # Create output directory if it doesn't exist
+    if args.out_dir and not os.path.exists(args.out_dir):
+        os.makedirs(args.out_dir)
+
+    if args.mode == "randomize":
+        print(f"Reading CIF: {args.input[0]}")
+        base_struct = StructureIO.read_cif(args.input[0])
+        print(f"Generating {args.num_gen} randomized structure(s)...")
+
+        for n in range(args.num_gen):
+            ordered_struct = StructureOps.resolve_occupancies(base_struct)
+            penalties = StructureAnalyzer.calc_penalties(ordered_struct)
+
+            out_prefix = f"{args.output}_{n+1:03d}"
+
+            if args.out_format == "cif":
+                out_file = os.path.join(args.out_dir if args.out_dir else ".", f"{out_prefix}.cif")
+                StructureIO.write_cif(ordered_struct, out_file)
+            elif args.out_format == "poscar":
+                out_file = os.path.join(args.out_dir if args.out_dir else ".", f"POSCAR_{out_prefix}")
+                StructureIO.write_poscar(ordered_struct, out_file)
+
+            print(f"[{n+1}/{args.num_gen}] Saved {out_file} | Penalty: {penalties['total']:.4f}")
+
+    elif args.mode == "report":
+        print("Report mode logic would go here using StructureOps.")
+        # Assuming you will integrate the Reporter logic from StructureOps here.
+
+    elif args.mode == "parse":
+        print(f"Parsing vasprun files: {args.input}")
+        parser = VasprunParser(args.input)
+        data = parser.parse()
+        for i, run in enumerate(data):
+            print(f"Run {i}: {len(run['steps'])} ionic steps. Final Energy: {run['final_energy']:.4f} eV")
+
+    elif args.mode == "plot":
+        print(f"Plotting data from: {args.input}")
+        data = VasprunParser(args.input).parse()
+        Visualizer.plot_energy_convergence(data, save_path=f"{args.output}_energy.png")
+        if data[0]["dos"]:
+            Visualizer.plot_dos(data[0]["dos"], save_path=f"{args.output}_dos.png")
+        print("Plots generated successfully.")
+
+    elif args.mode == "xrd":
+        print(f"Calculating XRD patterns for {len(args.input)} file(s) at {args.wavelength} A...")
+        analyzer = XRDAnalyzer(wavelength=args.wavelength)
+        all_intensities = []
+        twotheta_grid = None
+
+        for fp in args.input:
+            struct = StructureIO.read_poscar(fp)
+            grid, intensity = analyzer.get_smeared_profile(
+                    struct,
+                    two_theta_range=(0, max_2theta),
+                    step=args.step_size, sigma=args.sigma
+                    )
+            if twotheta_grid is None:
+                twotheta_grid = grid
+            all_intensities.append(intensity)
+
+        avg_intensity = np.mean(all_intensities, axis=0)
+
+        plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_xrd.png")
+        Visualizer.plot_average_xrd(twotheta_grid, avg_intensity, individual_intensities=all_intensities, save_path=plot_path)
+
+        data_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_xrd_avg.txt")
+        np.savetxt(data_path, np.column_stack((twotheta_grid, avg_intensity)), header="2Theta   Avg_Intensity", fmt="%.4f")
+        print(f"XRD calculations complete. Plot saved to {plot_path} and data to {data_path}")
+
+    elif args.mode == "compare_xrd":
+        if not getattr(args, 'reference', None):
+            print("Error: --reference file required for compare_xrd.")
+            return
+
+        d_min = 1.0
+        ratio = args.wavelength / (2.0 * d_min)
+        max_2theta = args.max_2theta if args.max_2theta is not None else (180.0 if ratio >= 1.0 else np.degrees(np.arcsin(ratio)) * 2.0)
+        print(f"Dynamic max 2-theta set to {max_2theta:.2f}°")
+
+        ref_data = np.loadtxt(args.reference)
+        ref_data = ref_data[ref_data[:, 0] <= max_2theta]
+        ref_spec = XRDSpectrum(ref_data[:, 0], ref_data[:, 1], label="Reference/Experiment")
+
+        struct = StructureIO.read_poscar(args.input[0])
+        sim_twotheta, sim_intensity = XRDAnalyzer(wavelength=args.wavelength).get_smeared_profile(
+                struct, two_theta_range=(0, max_2theta), step=args.step_size, sigma=args.sigma
+                )
+        sim_spec = XRDSpectrum(sim_twotheta, sim_intensity, label="Calculated")
+
+        comparator = XRDComparator(tolerance_2theta=0.5)
+        opt_vol_ratio = None
+
+        if getattr(args, 'opt_vol', False):
+            print(f"Optimizing lattice volume (tolerance={args.opt_tol})...")
+            opt_data = comparator.optimize_lattice_scale(ref_spec, sim_spec, tol=args.opt_tol)
+            sim_spec = opt_data['optimized_spectrum']
+            results = opt_data['metrics']
+            opt_vol_ratio = opt_data['optimal_volume_ratio']
+            print(f"Optimal Linear Scale (a'/a): {opt_data['optimal_linear_scale']:.4f}")
+            print(f"Optimal Volume Ratio (V'/V): {opt_vol_ratio:.4f}")
+        else:
+            results = comparator.assess_probability(ref_spec, sim_spec)
+
+        print("\n--- Comparison Results ---")
+        print(f"Profile Similarity:   {results['profile_cosine_similarity']:.4f}")
+        print(f"Peak Match Score:     {results['peak_matching_score']:.4f}")
+        print(f"Overall Probability:  {results['overall_match_probability']:.2%}")
+
+        plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_comparison.png")
+        Visualizer.plot_xrd_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
+        print(f"Saved comparison plot to {plot_path}")
+
+if __name__ == "__main__":
+    main()
+
