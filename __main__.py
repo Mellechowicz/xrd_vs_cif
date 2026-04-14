@@ -62,7 +62,9 @@ def main():
         for fp in args.input:
             struct = StructureIO.read_poscar(fp)
             grid, intensity = analyzer.get_smeared_profile(
-                    struct, step=getattr(args, 'step_size', 0.05), sigma=getattr(args, 'sigma', 0.15)
+                    struct,
+                    two_theta_range=(0, max_2theta),
+                    step=args.step_size, sigma=args.sigma
                     )
             if twotheta_grid is None:
                 twotheta_grid = grid
