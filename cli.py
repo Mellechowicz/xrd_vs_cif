@@ -22,9 +22,6 @@ class CLIParser:
         self.parser.add_argument("--out_format", type=str, choices=["cif", "poscar"], default="cif",
                                  help="Output format for randomized structures (default: cif).")
 
-        self.parser.add_argument("--norm_to", type=float, default=1.0,
-                                 help="Normalize composition to this number of atoms. Default is 1.0 (fractional).")
-
         self.parser.add_argument("--wavelength", type=float, default=1.54059,
                                  help="X-ray wavelength in Angstroms for XRD calculation (default: 1.54059).")
 
