@@ -5,6 +5,7 @@ from io_utils import StructureIO, VasprunParser
 from structure_ops import StructureOps, StructureAnalyzer
 from visualization import Visualizer
 from xrd import XRDAnalyzer, XRDSpectrum, XRDComparator
+from pymatgen.core import Composition
 
 def main():
     cli = CLIParser()
@@ -20,7 +21,12 @@ def main():
         print(f"Generating {args.num_gen} randomized structure(s)...")
 
         for n in range(args.num_gen):
-            ordered_struct = StructureOps.resolve_occupancies(base_struct)
+            target = Composition(args.target_comp) if getattr(args, 'target_comp', None) else None
+            while True:
+                ordered_struct = StructureOps.resolve_occupancies(base_struct)
+                # Check if all elements in both target and generated struct are within the allowed deviation
+                if not target or all(abs(ordered_struct.composition.get(el, 0) - target.get(el, 0)) <= args.comp_dev for el in set(target).union(ordered_struct.composition)):
+                    break
             penalties = StructureAnalyzer.calc_penalties(ordered_struct)
 
             out_prefix = f"{args.output}_{n+1:03d}"
