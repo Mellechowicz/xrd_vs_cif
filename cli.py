@@ -49,6 +49,13 @@ class CLIParser:
         self.parser.add_argument("--bg_sub", type=float, default=None,
                                  help="Constant to subtract from reference XRD (clips at 0). Auto-calculated if not set.")
 
+        self.parser.add_argument("--target_comp", type=str, default=None,
+                                 help="Target stoichiometric constraint (e.g., 'Cu2O').")
+
+        self.parser.add_argument("--comp_dev", type=float, default=0.0,
+                                 help="Allowed deviation range per atom count (e.g., 0.5 allows +/- 0.5 atoms).")
+
+
     def parse_args(self):
         return self.parser.parse_args()
 
