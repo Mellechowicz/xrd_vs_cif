@@ -23,10 +23,14 @@ def main():
         for n in range(args.num_gen):
             target = Composition(args.target_comp) if getattr(args, 'target_comp', None) else None
             while True:
-                ordered_struct = StructureOps.resolve_occupancies(base_struct)
-                # Check if all elements in both target and generated struct are within the allowed deviation
+                # Pass the target as a dictionary so the dynamic probabilities can use it
+                target_dict = target.as_dict() if target else None
+                ordered_struct = StructureOps.resolve_occupancies(base_struct, target_comp=target_dict)
+
+                # The check remains exactly the same
                 if not target or all(abs(ordered_struct.composition.get(el, 0) - target.get(el, 0)) <= args.comp_dev for el in set(target).union(ordered_struct.composition)):
                     break
+
             penalties = StructureAnalyzer.calc_penalties(ordered_struct)
 
             out_prefix = f"{args.output}_{n+1:03d}"
