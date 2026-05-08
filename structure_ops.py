@@ -6,25 +6,55 @@ from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
 class StructureOps:
     @staticmethod
-    def resolve_occupancies(structure: Structure) -> Structure:
-        """Moved from __main__.py to centralize structure logic."""
+    def resolve_occupancies(structure: Structure, target_comp: dict = None) -> Structure:
         new_struct = structure.copy()
         sites_to_remove = []
 
-        for i, site in enumerate(new_struct):
+        # Create a dynamic budget from the target composition
+        budget = {str(el): count for el, count in target_comp.items()} if target_comp else {}
+
+        # Shuffle site indices to prevent spatial bias (distributes atoms evenly)
+        site_indices = list(range(len(new_struct)))
+        random.shuffle(site_indices)
+
+        for i in site_indices:
+            site = new_struct[i]
             comp_dict = site.species.as_dict()
             elements, probs = list(comp_dict.keys()), list(comp_dict.values())
-            
+
             total_occ = sum(probs)
             if total_occ < 1.0:
                 elements.append("VACANCY")
                 probs.append(1.0 - total_occ)
 
+            # --- THE FIX: DYNAMIC PROBABILITY ---
+            if budget:
+                adj_probs = []
+                for el, p in zip(elements, probs):
+                    if el == "VACANCY":
+                        adj_probs.append(p) # Vacancies are unrestricted
+                    else:
+                        # Multiply base probability by remaining budget.
+                        # Drops to 0 if we have placed all allowed atoms of this element.
+                        rem = max(0, budget.get(str(el), 0))
+                        adj_probs.append(p * rem)
+
+                sum_adj = sum(adj_probs)
+                if sum_adj > 0:
+                    probs = [p / sum_adj for p in adj_probs]
+                elif "VACANCY" in elements:
+                    # If all element budgets are full, force a vacancy
+                    probs = [1.0 if el == "VACANCY" else 0.0 for el in elements]
+
             chosen_el = random.choices(elements, weights=probs, k=1)[0]
+
             if chosen_el == "VACANCY":
                 sites_to_remove.append(i)
             else:
                 new_struct.replace(i, chosen_el)
+                # Deduct from budget
+                if budget and str(chosen_el) in budget:
+                    budget[str(chosen_el)] -= 1
 
         for i in sorted(sites_to_remove, reverse=True):
             new_struct.remove_sites([i])
@@ -42,9 +72,9 @@ class StructureOps:
             assigned = [spec for spec, count in zip(species_list, counts) for _ in range(count)]
             random.shuffle(assigned)
             for i, _ in enumerate(new_struct): new_struct.replace(i, assigned[i])
-        else:
-            for i, _ in enumerate(new_struct):
-                new_struct.replace(i, random.choices(species_list, weights=weights, k=1)[0])
+            else:
+                for i, _ in enumerate(new_struct):
+                    new_struct.replace(i, random.choices(species_list, weights=weights, k=1)[0])
         return new_struct
 
 class StructureAnalyzer:
