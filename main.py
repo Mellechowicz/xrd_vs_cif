@@ -108,6 +108,7 @@ def main():
             print("Error: --reference file required for compare_xrd.")
             return
 
+        print("+"+"-"*60+"+")
         print(f"Comparing XRD patterns for {args.input[0]} against reference {args.reference} at {args.wavelength} A...")
 
         d_min = 1.0
