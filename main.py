@@ -108,6 +108,8 @@ def main():
             print("Error: --reference file required for compare_xrd.")
             return
 
+        print(f"Comparing XRD patterns for {args.input[0]} against reference {args.reference} at {args.wavelength} A...")
+
         d_min = 1.0
         ratio = args.wavelength / (2.0 * d_min)
         max_2theta = args.max_2theta if args.max_2theta is not None else (180.0 if ratio >= 1.0 else np.degrees(np.arcsin(ratio)) * 2.0)
@@ -148,9 +150,10 @@ def main():
         print(f"Peak Match Score:     {results['peak_matching_score']:.4f}")
         print(f"Overall Probability:  {results['overall_match_probability']:.2%}")
 
-        plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_comparison.png")
-        Visualizer.plot_xrd_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
-        print(f"Saved comparison plot to {plot_path}")
+        if getattr(args, 'v', False):
+            plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_comparison.png")
+            Visualizer.plot_xrd_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
+            print(f"Saved comparison plot to {plot_path}")
 
 if __name__ == "__main__":
     main()
