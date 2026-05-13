@@ -55,6 +55,9 @@ class CLIParser:
         self.parser.add_argument("--comp_dev", type=float, default=0.0,
                                  help="Allowed deviation range per atom count (e.g., 0.5 allows +/- 0.5 atoms).")
 
+        self.parser.add_argument('--max_thresh', type=float, default=2.0,
+                                 help='Maximum allowed interatomic distance threshold for structure generation.')
+
 
     def parse_args(self):
         return self.parser.parse_args()
