@@ -151,7 +151,7 @@ def main():
         print(f"Peak Match Score:     {results['peak_matching_score']:.4f}")
         print(f"Overall Probability:  {results['overall_match_probability']:.2%}")
 
-        if getattr(args, 'v', False):
+        if args.vis:
             plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_comparison.png")
             Visualizer.plot_xrd_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
             print(f"Saved comparison plot to {plot_path}")
