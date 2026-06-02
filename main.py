@@ -3,6 +3,7 @@ import numpy as np
 from cli import CLIParser
 from io_utils import StructureIO, VasprunParser
 from structure_ops import StructureOps, StructureAnalyzer
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from visualization import Visualizer
 from xrd import XRDAnalyzer, XRDSpectrum, XRDComparator
 from pymatgen.core import Composition
@@ -25,7 +26,7 @@ def main():
             while True:
                 # Pass the target as a dictionary so the dynamic probabilities can use it
                 target_dict = target.as_dict() if target else None
-                ordered_struct = StructureOps.resolve_occupancies(base_struct, target_comp=target_dict)
+                ordered_struct = StructureOps.resolve_occupancies(base_struct, target_comp=target_dict, max_thresh=args.max_thresh)
 
                 # The check remains exactly the same
                 if not target or all(abs(ordered_struct.composition.get(el, 0) - target.get(el, 0)) <= args.comp_dev for el in set(target).union(ordered_struct.composition)):
@@ -45,8 +46,39 @@ def main():
             print(f"[{n+1}/{args.num_gen}] Saved {out_file} | Penalty: {penalties['total']:.4f}")
 
     elif args.mode == "report":
-        print("Report mode logic would go here using StructureOps.")
-        # Assuming you will integrate the Reporter logic from StructureOps here.
+        out_d = args.out_dir or "."
+        for fp in args.input:
+            print(f"\n+--- Report for {fp} ---+")
+
+            # Parse Input & Convert CIF
+            if fp.lower().endswith(".cif"):
+                struct = StructureIO.read_cif(fp)
+                base_name = os.path.basename(fp).rsplit('.', 1)[0]
+                poscar_path = os.path.join(out_d, f"POSCAR_{base_name}.vasp")
+                StructureIO.write_poscar(struct, poscar_path)
+                print(f"[*] Converted CIF to VASP format: {poscar_path}")
+            elif fp.lower().endswith(".xml"):
+                struct = VasprunParser([fp]).parse()[0]["steps"][-1]["structure"]
+            else:
+                struct = StructureIO.read_poscar(fp)
+
+            # Generate Data Report
+            sga = SpacegroupAnalyzer(struct)
+            print(f"Composition:    {struct.composition.reduced_formula}")
+            print(f"Symmetry Group: {sga.get_space_group_symbol()} (IT number: {sga.get_space_group_number()})")
+            print(f"Volume:         {struct.volume:.4f} Å³")
+            print(f"Lattice Vectors:\n{struct.lattice.matrix}")
+            print(f"Positions (Fractional):")
+            for site in struct:
+                print(f"  {site.species_string:3s} : {site.frac_coords}")
+
+            # Optional Visualization (-v flag)
+            if args.vis:
+                twotheta, intensity = XRDAnalyzer(wavelength=args.wavelength).get_smeared_profile(
+                    struct, two_theta_range=(0, args.max_2theta or 120.0), step=args.step_size, sigma=args.sigma)
+                plot_path = os.path.join(out_d, f"{os.path.basename(fp)}_report_vis.png")
+                Visualizer.plot_average_xrd(twotheta, intensity, save_path=plot_path)
+                print(f"[*] Saved Structure XRD Visualization to: {plot_path}")
 
     elif args.mode == "parse":
         print(f"Parsing vasprun files: {args.input}")
