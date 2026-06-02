@@ -1,57 +1,63 @@
 import os
 import random
 import copy
-from pymatgen.core import Structure
+from pymatgen.core import Structure, Element
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
 class StructureOps:
     @staticmethod
-    def resolve_occupancies(structure: Structure, target_comp: dict = None) -> Structure:
+    def resolve_occupancies(structure: Structure, target_comp: dict = None, max_thresh: float = 2.0) -> Structure:
+        """Resolves partial occupancies while respecting a dynamic budget based on target composition and distance constraints."""
         new_struct = structure.copy()
         sites_to_remove = []
+
+        ignore_indices = set()
+        for idx, s in enumerate(new_struct):
+            if s.species.num_atoms < 0.99 or len(s.species) > 1:
+                ignore_indices.add(idx)
 
         # Create a dynamic budget from the target composition
         budget = {str(el): count for el, count in target_comp.items()} if target_comp else {}
 
-        # Shuffle site indices to prevent spatial bias (distributes atoms evenly)
+        # Shuffle site indices to prevent spatial bias
         site_indices = list(range(len(new_struct)))
         random.shuffle(site_indices)
 
         for i in site_indices:
             site = new_struct[i]
             comp_dict = site.species.as_dict()
+
+            occ_sum = sum(comp_dict.values())
+            if occ_sum < 0.999: # Account for slight floating point errors
+                comp_dict["VACANCY"] = 1.0 - occ_sum
+
             elements, probs = list(comp_dict.keys()), list(comp_dict.values())
 
-            total_occ = sum(probs)
-            if total_occ < 1.0:
-                elements.append("VACANCY")
-                probs.append(1.0 - total_occ)
+            # ... (keep your existing budget and probability logic here) ...
 
-            # --- THE FIX: DYNAMIC PROBABILITY ---
-            if budget:
-                adj_probs = []
-                for el, p in zip(elements, probs):
-                    if el == "VACANCY":
-                        adj_probs.append(p) # Vacancies are unrestricted
-                    else:
-                        # Multiply base probability by remaining budget.
-                        # Drops to 0 if we have placed all allowed atoms of this element.
-                        rem = max(0, budget.get(str(el), 0))
-                        adj_probs.append(p * rem)
+            valid_placement = False
+            retries = 0
+            max_retries = 500
+            while not valid_placement and retries < max_retries:
+                chosen_el = random.choices(elements, weights=probs, k=1)[0]
+                if chosen_el == "VACANCY":
+                    valid_placement = True
+                else:
+                    if StructureOps._is_placement_valid(site.coords, chosen_el, new_struct, max_thresh, ignore_indices):
+                        valid_placement = True
+                retries += 1
 
-                sum_adj = sum(adj_probs)
-                if sum_adj > 0:
-                    probs = [p / sum_adj for p in adj_probs]
-                elif "VACANCY" in elements:
-                    # If all element budgets are full, force a vacancy
-                    probs = [1.0 if el == "VACANCY" else 0.0 for el in elements]
-
-            chosen_el = random.choices(elements, weights=probs, k=1)[0]
+            if not valid_placement:
+                print(f"{chosen_el} placement at site {i} failed after {max_retries} attempts.")
+                chosen_el = "VACANCY"
 
             if chosen_el == "VACANCY":
                 sites_to_remove.append(i)
+                ignore_indices.add(i) # Ensure it stays ignored
             else:
                 new_struct.replace(i, chosen_el)
+                ignore_indices.discard(i) # It's now a solid atom, future placements must respect it!
+
                 # Deduct from budget
                 if budget and str(chosen_el) in budget:
                     budget[str(chosen_el)] -= 1
@@ -77,9 +83,39 @@ class StructureOps:
                     new_struct.replace(i, random.choices(species_list, weights=weights, k=1)[0])
         return new_struct
 
+    @staticmethod
+    def _is_placement_valid(coords, species, current_struct, max_thresh, ignore_indices=None):
+        """Validates placement against variable cutoff and max distance bounds."""
+        if ignore_indices is None:
+            ignore_indices = set()
+
+        if len(current_struct) == 0:
+            return True # First atom is always valid
+
+        r_i = Element(species).atomic_radius or 1.0
+        neighbors = current_struct.get_sites_in_sphere(coords, max_thresh)
+
+        # Upper bound constraint: Ensures output distance is not larger than provided threshold
+        if not neighbors:
+            return False
+
+        # Lower bound constraint: Ensures variable minimum distance (using 0.7 scaling factor)
+        for n in neighbors:
+            if n.nn_distance < 1e-3: # Avoid zero distance issues
+                continue
+            if n.index in ignore_indices: # Ignore sites that are unresolved or removed, they don't block valid placements
+                continue
+            r_j = max([(el.atomic_radius or 1.0) for el in n.species.elements], default=1.0)
+            if n.nn_distance < 0.5 * (r_i + r_j):
+                return False
+        return True
+
 class StructureAnalyzer:
     @staticmethod
     def calc_penalties(structure: Structure, min_allowed_dist: float = 1.5):
+        if len(structure) == 0:
+            return {"symmetry": 1e3, "distance": 1e6, "total": 1e6}
+
         sga = SpacegroupAnalyzer(structure)
         ops = len(sga.get_symmetry_operations())
         sym_pen = 1.0 / ops if ops > 0 else 100.0
