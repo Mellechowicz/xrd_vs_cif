@@ -4,7 +4,7 @@ class CLIParser:
     def __init__(self):
         self.parser = argparse.ArgumentParser(description="Pymatgen Crystal & VASP Toolkit")
 
-        self.parser.add_argument("--mode", type=str, choices=["randomize", "parse", "report", "xrd_stat", "xrd_compare"], required=True,
+        self.parser.add_argument("--mode", type=str, choices=["randomize", "parse", "plot", "report", "xrd_stat", "xrd_compare"], required=True,
                                  help="Mode of operation: randomize (CIF), parse (VASP), plot (VASP), report (POSCAR), xrd (POSCAR), sort (POSCAR), compare_xrd.")
 
         self.parser.add_argument("--input", type=str, nargs='+', required=True,
