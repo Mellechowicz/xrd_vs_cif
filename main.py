@@ -7,6 +7,7 @@ from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from visualization import Visualizer
 from xrd import XRDAnalyzer, XRDSpectrum, XRDComparator
 from pymatgen.core import Composition
+import matplotlib.pyplot as plt
 
 def main():
     cli = CLIParser()
@@ -64,10 +65,22 @@ def main():
 
             # Generate Data Report
             sga = SpacegroupAnalyzer(struct)
-            print(f"Composition:    {struct.composition.reduced_formula}")
-            print(f"Symmetry Group: {sga.get_space_group_symbol()} (IT number: {sga.get_space_group_number()})")
-            print(f"Volume:         {struct.volume:.4f} Å³")
-            print(f"Lattice Vectors:\n{struct.lattice.matrix}")
+
+            lattice = struct.lattice
+            dist_mat = struct.distance_matrix
+            min_dist = np.min(dist_mat[dist_mat > 0.1]) if len(struct) > 1 else 0.0
+
+            print(f"Formula:        {struct.composition.formula}")
+            print(f"Reduced Comp:   {struct.composition.reduced_formula}")
+            print(f"Density:        {struct.density:.3f} g/cm³")
+            print(f"Num Sites:      {struct.num_sites}")
+            print(f"Symmetry Group: {sga.get_space_group_symbol()} (IT: {sga.get_space_group_number()})")
+            print(f"Crystal System: {sga.get_crystal_system().title()}")
+            print(f"Point Group:    {sga.get_point_group_symbol()}")
+            print(f"Volume:         {lattice.volume:.4f} Å³")
+            print(f"Lattice Params: a={lattice.a:.3f}, b={lattice.b:.3f}, c={lattice.c:.3f} Å")
+            print(f"                α={lattice.alpha:.2f}°, β={lattice.beta:.2f}°, γ={lattice.gamma:.2f}°")
+            print(f"Min Distance:   {min_dist:.3f} Å")
             print(f"Positions (Fractional):")
             for site in struct:
                 print(f"  {site.species_string:3s} : {site.frac_coords}")
@@ -79,6 +92,20 @@ def main():
                 plot_path = os.path.join(out_d, f"{os.path.basename(fp)}_report_vis.png")
                 Visualizer.plot_average_xrd(twotheta, intensity, save_path=plot_path)
                 print(f"[*] Saved Structure XRD Visualization to: {plot_path}")
+
+                plt.figure(figsize=(8, 4))
+                # Extract upper triangle of distance matrix (ignoring self-distances)
+                distances = dist_mat[np.triu_indices_from(dist_mat, k=1)]
+                plt.hist(distances, bins=50, color='#4d9677', alpha=0.8, edgecolor='black')
+                plt.title(f"Pair Distance Distribution - {struct.composition.reduced_formula}")
+                plt.xlabel("Interatomic Distance (Å)")
+                plt.ylabel("Counts")
+                plt.grid(axis='y', alpha=0.3)
+
+                dist_path = os.path.join(out_d, f"{os.path.basename(fp)}_report_distances.png")
+                plt.savefig(dist_path, dpi=300, bbox_inches='tight')
+                plt.close()
+                print(f"[*] Saved Pair Distance Histogram to: {dist_path}")
 
     elif args.mode == "parse":
         print(f"Parsing vasprun files: {args.input}")
