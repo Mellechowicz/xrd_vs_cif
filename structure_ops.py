@@ -95,9 +95,9 @@ class StructureOps:
             assigned = [spec for spec, count in zip(species_list, counts) for _ in range(count)]
             random.shuffle(assigned)
             for i, _ in enumerate(new_struct): new_struct.replace(i, assigned[i])
-            else:
-                for i, _ in enumerate(new_struct):
-                    new_struct.replace(i, random.choices(species_list, weights=weights, k=1)[0])
+        else:
+            for i, _ in enumerate(new_struct):
+                new_struct.replace(i, random.choices(species_list, weights=weights, k=1)[0])
         return new_struct
 
     @staticmethod
