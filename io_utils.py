@@ -4,7 +4,13 @@ from pymatgen.io.vasp.outputs import Vasprun
 
 class StructureIO:
     @staticmethod
-    def read_cif(filepath: str) -> Structure: return Structure.from_file(filepath)
+    def read_cif(filepath: str) -> Structure:
+        struct = Structure.from_file(filepath)
+        # Refined CIFs may list special-position coordinates with mixed precision (e.g.
+        # y=0.1749, z=0.17495 on a 48h site), splitting one orbit into near-coincident
+        # duplicates that inflate partial occupancies. Collapse them.
+        struct.merge_sites(tol=0.05, mode="delete")
+        return struct
 
     @staticmethod
     def write_cif(structure: Structure, filepath: str): structure.to(fmt="cif", filename=filepath)
@@ -14,6 +20,9 @@ class StructureIO:
 
     @staticmethod
     def write_poscar(structure: Structure, filepath: str): Poscar(structure.get_sorted_structure()).write_file(filepath)
+
+    @staticmethod
+    def poscar_str(structure: Structure) -> str: return str(Poscar(structure.get_sorted_structure()))
 
 class VasprunParser:
     def __init__(self, filepaths: list):
