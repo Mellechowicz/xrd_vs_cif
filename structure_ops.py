@@ -33,7 +33,24 @@ class StructureOps:
 
             elements, probs = list(comp_dict.keys()), list(comp_dict.values())
 
-            # ... (keep your existing budget and probability logic here) ...
+            # Dynamic probability: weight each element by its remaining budget
+            if budget:
+                adj_probs = []
+                for el, p in zip(elements, probs):
+                    if el == "VACANCY":
+                        adj_probs.append(p) # Vacancies are unrestricted
+                    else:
+                        # Multiply base probability by remaining budget.
+                        # Drops to 0 if we have placed all allowed atoms of this element.
+                        rem = max(0, budget.get(str(el), 0))
+                        adj_probs.append(p * rem)
+
+                sum_adj = sum(adj_probs)
+                if sum_adj > 0:
+                    probs = [p / sum_adj for p in adj_probs]
+                elif "VACANCY" in elements:
+                    # If all element budgets are full, force a vacancy
+                    probs = [1.0 if el == "VACANCY" else 0.0 for el in elements]
 
             valid_placement = False
             retries = 0
