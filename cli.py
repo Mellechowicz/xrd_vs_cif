@@ -4,7 +4,7 @@ class CLIParser:
     def __init__(self):
         self.parser = argparse.ArgumentParser(description="Pymatgen Crystal & VASP Toolkit")
 
-        self.parser.add_argument("--mode", type=str, choices=["randomize", "parse", "plot", "report", "xrd_stat", "xrd_compare"], required=True,
+        self.parser.add_argument("--mode", type=str, choices=["randomize", "parse", "plot", "report", "xrd_stat", "xrd_compare", "screen"], required=True,
                                  help="Mode of operation: randomize (CIF), parse (VASP), plot (VASP), report (POSCAR), xrd (POSCAR), sort (POSCAR), compare_xrd.")
 
         self.parser.add_argument("--input", type=str, nargs='+', required=True,
@@ -57,6 +57,12 @@ class CLIParser:
 
         self.parser.add_argument('--max_thresh', type=float, default=2.0,
                                  help='Maximum allowed interatomic distance threshold for structure generation.')
+
+        self.parser.add_argument("--num_keep", type=int, default=10,
+                                 help="Number of best-scoring structures to keep in screen mode (default: 10).")
+
+        self.parser.add_argument("--nproc", type=int, default=None,
+                                 help="Worker processes for screen mode (default: all cores but one, capped so estimated usage stays below 90%% of RAM).")
 
 
     def parse_args(self):
