@@ -17,8 +17,9 @@ class XRDAnalyzer:
         twotheta_grid = np.arange(two_theta_range[0], two_theta_range[1], step)
         intensity_grid = np.zeros_like(twotheta_grid)
 
-        for two_theta, intensity in zip(pattern.x, pattern.y):
-            intensity_grid += intensity * np.exp(-0.5 * ((twotheta_grid - two_theta) / sigma) ** 2)
+        if len(pattern.x) > 0:
+            peaks = np.asarray(pattern.x)[:, None]
+            intensity_grid = np.asarray(pattern.y) @ np.exp(-0.5 * ((twotheta_grid[None, :] - peaks) / sigma) ** 2)
 
         max_int = np.max(intensity_grid)
         if max_int > 0:
