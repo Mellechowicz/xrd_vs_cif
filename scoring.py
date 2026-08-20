@@ -161,9 +161,43 @@ def ka2_sticks(twotheta, intensity, lam1=CU_KA1, lam2=CU_KA2, ratio=KA2_RATIO):
     return out_tt[order], out_int[order]
 
 
-def theoretical_sticks(structure, calculator, two_theta_range, ka2=True):
+def merge_sticks(twotheta, intensity, min_sep_deg):
+    """Collapse sticks closer than the experimental resolution into single
+    intensity-weighted centroid sticks.
+
+    The experiment's peak extraction merges anything closer than its minimum
+    separation (unresolved low-angle Ka1/Ka2 pairs, overlapping reflections);
+    the theoretical list must mirror that, or the unresolved companions sit in
+    the score denominator as permanently unmatchable intensity.
+    """
+    tt = np.asarray(twotheta, dtype=float)
+    intensity = np.asarray(intensity, dtype=float)
+    if len(tt) < 2:
+        return tt, intensity
+    order = np.argsort(tt)
+    tt, intensity = tt[order], intensity[order]
+    out_tt, out_int = [], []
+    group_tt, group_int = [tt[0]], [intensity[0]]
+    for t, i in zip(tt[1:], intensity[1:]):
+        if t - group_tt[-1] < min_sep_deg:
+            group_tt.append(t)
+            group_int.append(i)
+        else:
+            weight = np.array(group_int)
+            out_tt.append(float(np.average(group_tt, weights=np.maximum(weight, 1e-12))))
+            out_int.append(float(weight.sum()))
+            group_tt, group_int = [t], [i]
+    weight = np.array(group_int)
+    out_tt.append(float(np.average(group_tt, weights=np.maximum(weight, 1e-12))))
+    out_int.append(float(weight.sum()))
+    return np.array(out_tt), np.array(out_int)
+
+
+def theoretical_sticks(structure, calculator, two_theta_range, ka2=True, merge_below=None):
     """Discrete diffraction sticks for a structure; calculator must use CU_KA1
-    when ka2 is on, so the doublet lands where the experiment has it."""
+    when ka2 is on, so the doublet lands where the experiment has it.
+    merge_below collapses sticks the experiment could not resolve as separate
+    peaks (pass the experimental minimum peak separation in degrees)."""
     lo, hi = two_theta_range
     pattern = calculator.get_pattern(structure, two_theta_range=(lo, hi))
     tt = np.asarray(pattern.x, dtype=float)
@@ -172,6 +206,8 @@ def theoretical_sticks(structure, calculator, two_theta_range, ka2=True):
         tt, intensity = ka2_sticks(tt, intensity)
         keep = (tt >= lo) & (tt <= hi)
         tt, intensity = tt[keep], intensity[keep]
+    if merge_below is not None:
+        tt, intensity = merge_sticks(tt, intensity, merge_below)
     return tt, intensity
 
 
@@ -187,6 +223,7 @@ def fit_caglioti(grid_twotheta, net_counts, peak_twotheta, top_n=10,
     net = np.asarray(net_counts, dtype=float)
     order = np.argsort(net[np.searchsorted(grid, peak_twotheta).clip(0, len(grid) - 1)])[::-1]
     tans, fwhm2s = [], []
+    used_summits = []
     for idx in order[:top_n * 2]:
         center = float(np.asarray(peak_twotheta)[idx])
         mask = np.abs(grid - center) <= window_deg
@@ -194,6 +231,11 @@ def fit_caglioti(grid_twotheta, net_counts, peak_twotheta, top_n=10,
             continue
         seg_tt, seg = grid[mask], net[mask]
         peak_pos = seg_tt[np.argmax(seg)]
+        # a resolved Ka2 satellite's window argmaxes to its Ka1 summit; measuring
+        # the same summit twice would double-weight that line in the fit
+        if any(abs(peak_pos - p) < 1e-6 for p in used_summits):
+            continue
+        used_summits.append(peak_pos)
         baseline = seg.min()
         half = baseline + 0.5 * (seg.max() - baseline)
         left = seg_tt <= peak_pos
@@ -285,6 +327,10 @@ def refine_scale(peak_scorer, exp_prep, theo_twotheta, theo_intensity,
     grid = np.linspace(bounds[0], bounds[1], n_grid)
     scores = np.array([peak_scorer.score_prepared(exp_prep, qt / s, it) for s in grid])
     i0 = int(np.argmax(scores))
+    if scores[i0] <= 0.0:
+        # nothing overlaps anywhere in the bracket (wrong phase/wavelength):
+        # an argmax over zeros would silently return the bracket edge
+        return 1.0, 0.0
     ds = grid[1] - grid[0]
     lo, hi = max(bounds[0], grid[i0] - 2 * ds), min(bounds[1], grid[i0] + 2 * ds)
     result = minimize_scalar(lambda s: -peak_scorer.score_prepared(exp_prep, qt / s, it),

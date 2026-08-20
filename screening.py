@@ -96,8 +96,11 @@ def _screen_worker(seed):
         if cfg.get("score") == "v2":
             tt_sticks, int_sticks = scoring.theoretical_sticks(
                 struct, cfg["calc"], cfg["window"], ka2=cfg["ka2"])
+            # merged sticks mirror what the exp peak extraction can resolve, but
+            # ONLY for matching: the smeared profile represents the doublet exactly
+            m_tt, m_int = scoring.merge_sticks(tt_sticks, int_sticks, cfg["merge_below"])
             s_peak = cfg["scorer"].score_prepared(
-                cfg["exp_prep"], scoring.q_of_twotheta(tt_sticks, cfg["lam"]), int_sticks)
+                cfg["exp_prep"], scoring.q_of_twotheta(m_tt, cfg["lam"]), m_int)
             calc_prof = scoring.synth_profile(tt_sticks, int_sticks, cfg["grid_tt"], uvw=cfg["uvw"])
             s_prof = cfg["profiler"].score(cfg["net"], cfg["raw"], calc_prof)
             overall = cfg["w_pos"] * s_peak + cfg["w_prof"] * s_prof
@@ -230,6 +233,12 @@ def prepare_v2(args, max_2theta):
     else:
         uvw, n_fit = scoring.fit_caglioti(tt, net, peaks_tt)
 
+    # extract_exp_sticks returns peak HEIGHTS, but pymatgen sticks are
+    # INTEGRATED intensities; height * width is the area up to a constant, so
+    # weight by the instrumental sigma or high-angle lines are underweighted
+    # by the FWHM growth (measured 1.66x across 15-95 deg on CuSiSe)
+    peaks_int = peaks_int * scoring.caglioti_sigma(peaks_tt, *uvw)
+
     ka2 = not args.no_ka2
     dec = max(1, args.rwp_decimate)
     return {
@@ -239,7 +248,7 @@ def prepare_v2(args, max_2theta):
         "window": (float(tt[0]), float(tt[-1])),
         "exp_peaks_tt": peaks_tt, "exp_peaks_int": peaks_int,
         "grid_tt": tt[::dec], "net": net[::dec], "raw": raw[::dec],
-        "uvw": uvw, "n_fit": n_fit,
+        "uvw": uvw, "n_fit": n_fit, "merge_below": args.peak_min_dist,
         "pos_tol": args.pos_tol, "pos_tol_inst": args.pos_tol_inst,
         "w_pos": args.w_pos, "w_prof": args.w_prof, "bg_cheb": args.bg_cheb,
     }
@@ -358,21 +367,27 @@ def _build_cfg(args):
               f"Caglioti U,V,W = {v2['uvw'][0]:.4f},{v2['uvw'][1]:.4f},{v2['uvw'][2]:.4f} ({fit_note})")
 
         calc = XRDCalculator(wavelength=v2["lam"])
-        ka1_tt, _ = scoring.theoretical_sticks(base_struct, calc, v2["window"], ka2=False)
-        m20_val = scoring.m20(v2["exp_peaks_tt"], ka1_tt, v2["lam"])
+        # the same doublet/merge treatment the exp peak list got, so the
+        # diagnostic compares like with like
+        full_tt, full_int = scoring.theoretical_sticks(
+            base_struct, calc, v2["window"], ka2=v2["ka2"], merge_below=v2["merge_below"])
+        m20_val = scoring.m20(v2["exp_peaks_tt"], full_tt, v2["lam"])
         print(f"M20 indexing diagnostic: {m20_val:.1f} (>10 means the CIF lattice indexes the reference)")
 
         if not args.no_opt_scale:
             scorer = scoring.PeakScorer(wavelength=v2["lam"], pos_tol_rel=v2["pos_tol"],
                                         pos_tol_inst_deg=v2["pos_tol_inst"])
             prep = scorer.prepare_exp(v2["exp_peaks_tt"], v2["exp_peaks_int"])
-            full_tt, full_int = scoring.theoretical_sticks(base_struct, calc, v2["window"], ka2=v2["ka2"])
             s_opt, s_score = scoring.refine_scale(scorer, prep, full_tt, full_int)
-            # d -> s*d for every reflection means a -> s*a in real space; all
-            # candidates inherit this cell, so refine once, here, not per worker.
-            base_struct.scale_lattice(base_struct.volume * s_opt ** 3)
-            print(f"Lattice scale refined once against reference: a'/a = {s_opt:.5f} "
-                  f"(virtual-crystal S_peak {s_score:.4f})")
+            if s_score > 0.0:
+                # d -> s*d for every reflection means a -> s*a in real space; all
+                # candidates inherit this cell, so refine once, here, not per worker.
+                base_struct.scale_lattice(base_struct.volume * s_opt ** 3)
+                print(f"Lattice scale refined once against reference: a'/a = {s_opt:.5f} "
+                      f"(virtual-crystal S_peak {s_score:.4f})")
+            else:
+                print("WARNING: no lattice scale in [0.95, 1.05] overlaps the reference "
+                      "at all; leaving the cell unscaled. Check wavelength and phase.")
         cfg.update(v2)
     else:
         ref_data = np.loadtxt(args.reference)

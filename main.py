@@ -194,15 +194,20 @@ def main():
             prep = scorer.prepare_exp(v2["exp_peaks_tt"], v2["exp_peaks_int"])
 
             if getattr(args, 'opt_vol', False):
-                tt0, int0 = scoring.theoretical_sticks(struct, calc, v2["window"], ka2=v2["ka2"])
-                s_opt, _ = scoring.refine_scale(scorer, prep, tt0, int0)
-                struct.scale_lattice(struct.volume * s_opt ** 3)
-                opt_vol_ratio = s_opt ** 3
-                print(f"Optimal Linear Scale (a'/a): {s_opt:.4f}")
-                print(f"Optimal Volume Ratio (V'/V): {opt_vol_ratio:.4f}")
+                tt0, int0 = scoring.theoretical_sticks(struct, calc, v2["window"], ka2=v2["ka2"],
+                                                       merge_below=v2["merge_below"])
+                s_opt, s_score = scoring.refine_scale(scorer, prep, tt0, int0)
+                if s_score > 0.0:
+                    struct.scale_lattice(struct.volume * s_opt ** 3)
+                    opt_vol_ratio = s_opt ** 3
+                    print(f"Optimal Linear Scale (a'/a): {s_opt:.4f}")
+                    print(f"Optimal Volume Ratio (V'/V): {opt_vol_ratio:.4f}")
+                else:
+                    print("WARNING: no lattice scale in [0.95, 1.05] overlaps the reference; skipping.")
 
             tt_sticks, int_sticks = scoring.theoretical_sticks(struct, calc, v2["window"], ka2=v2["ka2"])
-            s_peak = scorer.score_prepared(prep, scoring.q_of_twotheta(tt_sticks, v2["lam"]), int_sticks)
+            m_tt, m_int = scoring.merge_sticks(tt_sticks, int_sticks, v2["merge_below"])
+            s_peak = scorer.score_prepared(prep, scoring.q_of_twotheta(m_tt, v2["lam"]), m_int)
             calc_prof = scoring.synth_profile(tt_sticks, int_sticks, v2["grid_tt"], uvw=v2["uvw"])
             rwp = scoring.ProfileScorer(n_cheb=v2["bg_cheb"]).rwp(v2["net"], v2["raw"], calc_prof)
             results = {"overall_match_probability": v2["w_pos"] * s_peak + v2["w_prof"] * (1.0 - rwp),

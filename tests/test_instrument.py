@@ -60,3 +60,29 @@ class TestInstrumentModel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestMergeSticks(unittest.TestCase):
+    def test_unresolved_doublet_merges_to_weighted_centroid(self):
+        from scoring import merge_sticks
+        tt, intensity = ka2_sticks([30.0], [100.0])   # split ~0.08 deg, unresolved at 0.10
+        m_tt, m_int = merge_sticks(tt, intensity, 0.10)
+        self.assertEqual(len(m_tt), 1)
+        self.assertAlmostEqual(m_int[0], 150.0, places=6)
+        expected = (tt[0] * 100.0 + tt[1] * 50.0) / 150.0
+        self.assertAlmostEqual(m_tt[0], expected, places=6)
+
+    def test_resolved_doublet_stays_split(self):
+        from scoring import merge_sticks
+        tt, intensity = ka2_sticks([95.0], [100.0])   # split ~0.3 deg, resolved
+        m_tt, m_int = merge_sticks(tt, intensity, 0.10)
+        self.assertEqual(len(m_tt), 2)
+
+
+class TestRefineScaleGuard(unittest.TestCase):
+    def test_disjoint_patterns_return_unity_not_bracket_edge(self):
+        from scoring import PeakScorer, refine_scale
+        scorer = PeakScorer()
+        exp = scorer.prepare_exp([20.0, 30.0], [100.0, 50.0])
+        s, score = refine_scale(scorer, exp, [70.0, 80.0], [100.0, 50.0])
+        self.assertEqual(s, 1.0)
+        self.assertEqual(score, 0.0)
