@@ -3,7 +3,6 @@ from pymatgen.analysis.diffraction.xrd import XRDCalculator
 from scipy.signal import find_peaks
 from scipy.interpolate import interp1d
 from scipy.optimize import minimize_scalar
-from sklearn.metrics.pairwise import cosine_similarity
 
 class XRDAnalyzer:
     def __init__(self, wavelength: float = 1.54059):
@@ -68,8 +67,9 @@ class XRDComparator:
 
     def profile_similarity(self, spec1: XRDSpectrum, spec2: XRDSpectrum) -> float:
         int1, int2 = self._interpolate_to_common_grid(spec1, spec2)
-        if np.linalg.norm(int1) == 0 or np.linalg.norm(int2) == 0: return 0.0
-        return max(0.0, float(cosine_similarity(int1.reshape(1, -1), int2.reshape(1, -1))[0][0]))
+        norm1, norm2 = np.linalg.norm(int1), np.linalg.norm(int2)
+        if norm1 == 0 or norm2 == 0: return 0.0
+        return max(0.0, float(np.dot(int1, int2) / (norm1 * norm2)))
 
     def peak_matching_score(self, spec1: XRDSpectrum, spec2: XRDSpectrum) -> float:
         if len(spec1.peaks_2theta) == 0 or len(spec2.peaks_2theta) == 0: return 0.0
