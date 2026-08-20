@@ -84,40 +84,106 @@ xrd_comparator --mode parse --input vasprun.xml
 xrd_comparator --mode plot --input vasprun.xml --output my_material
 ```
 
-## Command-line arguments
+## Command-line reference
 
-| Argument | Description | Default |
-|----------|-------------|---------|
-| `--mode` | **(Required)** `randomize`, `parse`, `plot`, `report`, `xrd_stat`, `xrd_compare`, `screen`. | None |
-| `--input` | **(Required)** Input file(s) (`.cif`, `POSCAR`, `vasprun.xml`). | None |
-| `--output` | Output file prefix. | `output` |
-| `--out_dir` | Output directory. | `.` |
-| `--num_gen` | Number of structures to generate/screen. | `1` |
-| `--wavelength` | X-ray wavelength in Å. | `1.54059` |
-| `--reference` | Reference text file (2theta, intensity). | None |
-| `--score` | Scoring engine: `v2` or `legacy`. | `v2` |
-| `--pos_tol` | v2 relative lattice tolerance of the position kernel. | `0.003` |
-| `--w_pos` / `--w_prof` | v2 composite weights. | `0.5` / `0.5` |
-| `--fwhm_uvw U V W` | Explicit Caglioti coefficients (deg²). | fit from reference |
-| `--no_ka2` | Disable K-alpha-2 doublet synthesis. | off |
-| `--bg_cheb` | Chebyshev background terms inside Rwp. | `4` |
-| `--no_opt_scale` | Skip the one-time lattice-scale refinement in screen mode. | off |
-| `--num_keep` | Best structures kept (per group with `--keep_per_comp`). | `10` |
-| `--keep_per_comp` | Rank per composition group. | off |
-| `--no_dedup` | Skip StructureMatcher dedup of the final top-K. | off |
-| `--nproc` | Worker processes. | cores−1, memory-capped |
-| `--worker_mem_mb` | Estimated per-worker footprint for pool sizing. | `350` |
-| `--no_mem_guard` | Disable admission cap, RLIMIT_AS, and watchdog. | off |
-| `--task_timeout` | Per-candidate time limit in seconds (0 = off). | `120` |
-| `--resume` | Continue a campaign from its ledger. | off |
-| `--seed_offset` | First seed of the campaign. | `0` |
-| `--regen_seed` | Regenerate one seed's structure and exit. | None |
-| `--opt_vol` | Refine lattice scale in `xrd_compare`. | off |
-| `--max_2theta` | Maximum 2-theta; dynamic from wavelength if unset. | None |
-| `--step_size` / `--sigma` | Legacy profile grid step / Gaussian width. | `0.05` / `0.15` |
-| `--bg_sub` | Legacy constant background subtraction. | 5th percentile |
-| `--target_comp` / `--comp_dev` | Composition constraint and allowed deviation. | None / `0.0` |
-| `--max_thresh` | Maximum interatomic distance threshold for generation. | `2.0` |
+### General and I/O
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--mode` | required | Operating mode: `randomize`, `parse`, `plot`, `report`, `xrd_stat`, `xrd_compare`, `screen`. | `--mode screen` |
+| `--input` | required | One or more input files; the kind depends on the mode: CIF for `randomize`/`screen`, POSCAR for `report`/`xrd_stat`/`xrd_compare`, `vasprun.xml` for `parse`/`plot`. | `--input Cu8SiS3Se3_refined.cif` |
+| `--output` | `output` | Prefix stamped into every generated file name (ledger, POSCARs, plots). | `--output cu8` |
+| `--out_dir` | `.` | Directory for generated files; created if missing. | `--out_dir screen_out` |
+| `-v`, `--vis` | off | Save plots in `report` and `xrd_compare`. No effect in `screen`. | `-v` |
+
+### Structure generation (`randomize`, `screen`)
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--num_gen` | `1` | Structures to generate (`randomize`) or candidates to screen. | `--num_gen 50000` |
+| `--out_format` | `cif` | Output format in `randomize` mode: `cif` or `poscar`. | `--out_format poscar` |
+| `--target_comp` | none | Target composition of the generated **cell**, not the reduced formula — for a Z=4 cell, ask for the full cell content. | `--target_comp "Cu32 Si4 S12 Se12"` |
+| `--comp_dev` | `0.0` | Allowed per-element deviation from `--target_comp`, in atoms. The default demands an exact hit, which random occupancy draws rarely achieve — `0.5` is the practical choice. | `--comp_dev 0.5` |
+| `--max_thresh` | `2.0` | Å. A placed atom must have at least one neighbor within this distance (a connectivity cutoff, **not** a minimum distance — the minimum is `0.5*(r_i+r_j)` from atomic radii). | `--max_thresh 2.0` |
+
+### XRD geometry (all XRD modes)
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--wavelength` | `1.54059` | X-ray wavelength in Å. Non-intuitive: with v2 and the Kα doublet on (the default), the simulation always runs at Kα₁ = 1.540598 Å and this flag only sets the 2θ window; it is the true simulation wavelength only with `--no_ka2` or `--score legacy`. For Cu-tube data pass the weighted average. | `--wavelength 1.54185` |
+| `--reference` | none | Two-column text file (2θ, counts). Required by `screen` and `xrd_compare` — and by `--regen_seed` (see interactions). | `--reference Cu8SiS3Se3_long.xy` |
+| `--max_2theta` | dynamic | Upper 2θ limit. Unset: derived from `--wavelength` at d_min = 1 Å (≈100.9° for Cu). v2 additionally clips to the measured reference range. | `--max_2theta 90` |
+
+### Scoring — v2 engine (default; `screen`, `xrd_compare`)
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--score` | `v2` | `v2`: one-to-one Q-space stick matching + scale-refined R<sub>wp</sub>. `legacy`: original cosine + binary 0.5° window, kept for comparison with pre-overhaul campaigns. | `--score legacy` |
+| `--pos_tol` | `0.003` | Relative lattice-mismatch tolerance of the position kernel (0.3% in d-spacing). A peak off by 1× the tolerance keeps ~60% of its credit, by 3× essentially none. Tighten to sharpen position discrimination. | `--pos_tol 0.002` |
+| `--pos_tol_inst` | `0.02` | Constant instrumental 2θ tolerance in degrees, added in quadrature — the kernel width floor at low angle. | `--pos_tol_inst 0.03` |
+| `--w_pos`, `--w_prof` | `0.5`, `0.5` | Composite weights: `S = w_pos*S_peak + w_prof*(1-Rwp)`. Not renormalized — keep the sum at 1 or scores leave [0, 1]. | `--w_pos 0.7 --w_prof 0.3` |
+| `--fwhm_uvw U V W` | fit | Explicit Caglioti coefficients in deg² (`FWHM² = U tan²θ + V tanθ + W`). Overrides both the fit and `--no_fit_fwhm`. | `--fwhm_uvw 0.005 -0.003 0.004` |
+| `--no_fit_fwhm` | off | Skip fitting U,V,W from the reference peaks; use built-in lab-instrument defaults. | `--no_fit_fwhm` |
+| `--no_ka2` | off | Disable Kα₂ doublet synthesis. Use for monochromated or synchrotron data — only then is `--wavelength` the actual simulation wavelength. | `--no_ka2 --wavelength 0.7107` |
+| `--bg_cheb` | `4` | Chebyshev background terms refined inside R<sub>wp</sub> (`0` disables). More terms handle rougher residual backgrounds but eventually start absorbing broad peaks. | `--bg_cheb 6` |
+| `--peak_min_dist` | `0.10` | Degrees. Minimum separation for experimental peak picking, **and** the resolution below which theoretical Kα₁/Kα₂ companions are merged for matching. Sensible range 0.05–0.15 (see interactions). | `--peak_min_dist 0.08` |
+| `--peak_prominence` | `0.02` | Experimental peak prominence threshold, as a fraction of the strongest background-subtracted peak. | `--peak_prominence 0.01` |
+| `--peak_height` | `0.01` | Experimental peak height floor, same units. | `--peak_height 0.005` |
+| `--no_opt_scale` | off | Skip the one-time lattice-scale refinement against the reference before the screen starts. | `--no_opt_scale` |
+| `--rwp_decimate` | `4` | Evaluate R<sub>wp</sub> on every Nth experimental grid point. `4` on a 0.005° grid still leaves 4× the legacy profile resolution; `1` is ~4× slower with no observed ranking benefit. | `--rwp_decimate 2` |
+
+### Scoring — legacy profile knobs (also `report`/`xrd_stat` visuals)
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--sigma` | `0.15` | Degrees. Constant Gaussian smearing width. Ignored by v2 scoring (Caglioti widths replace it). | `--sigma 0.10` |
+| `--step_size` | `0.05` | Degrees. Simulated profile grid step. Ignored by v2 scoring. | `--step_size 0.02` |
+| `--bg_sub` | 5th pctile | Constant subtracted from the reference counts. Legacy only — v2 always uses the rolling background. | `--bg_sub 8000` |
+| `--opt_vol` | off | Refine the lattice scale in `xrd_compare` (both engines). No effect in `screen`, which refines automatically unless `--no_opt_scale`. | `--opt_vol` |
+| `--opt_tol` | `1e-3` | Optimizer tolerance; used only by legacy `--opt_vol`. | `--opt_tol 1e-2` |
+
+### Screen — selection
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--num_keep` | `10` | Best structures written as POSCARs — per composition group when `--keep_per_comp` is set. | `--num_keep 20` |
+| `--keep_per_comp` | off | One ranked list per cell composition, so a single stoichiometry cannot monopolize every slot. Output volume is `num_keep × groups`. | `--keep_per_comp` |
+| `--no_dedup` | off | Skip the StructureMatcher dedup of the final ranks. With dedup on (default), the internal heap holds 3× depth so skipped duplicates backfill. | `--no_dedup` |
+
+### Screen — execution and robustness
+
+| Flag | Default | Description | Example |
+|------|---------|-------------|---------|
+| `--nproc` | cores−1 | Worker processes. May be reduced by the memory admission check at launch and again after the warmup footprint measurement. | `--nproc 16` |
+| `--worker_mem_mb` | `350` | Per-worker RAM estimate used to size the pool until the measured value takes over. Sizing only — the enforcement is `RLIMIT_AS` and the watchdog. | `--worker_mem_mb 500` |
+| `--no_mem_guard` | off | Disable all three memory layers (admission cap, per-worker `RLIMIT_AS`, watchdog). Debugging only. | `--no_mem_guard` |
+| `--task_timeout` | `120` | Seconds per candidate inside the worker; `0` disables. A timed-out candidate costs one `err` ledger row, not the run. | `--task_timeout 300` |
+| `--resume` | off | Continue from the ledger found in `--out_dir` under the same `--output` prefix: recorded seeds are skipped and the top-K is rebuilt from the ledger. | `--resume` |
+| `--seed_offset` | `0` | First seed of the campaign. The seed is the candidate's identity: same seed + same generation flags ⇒ the same structure, forever. | `--seed_offset 50000` |
+| `--regen_seed` | none | Regenerate one seed's structure and exit. Must be invoked with the campaign's exact flags — the ledger's `# config:` header records them. | `--regen_seed 4242` |
+
+## Problematic flag interactions
+
+| Combination | What actually happens | Recommendation |
+|-------------|----------------------|----------------|
+| `--score legacy` + any v2 flag (`--pos_tol`, `--w_pos/--w_prof`, `--fwhm_uvw`, `--no_ka2`, `--bg_cheb`, `--peak_*`, `--rwp_decimate`, `--no_opt_scale`) | Silently ignored. | Drop them, or drop `--score legacy`. |
+| `--score v2` + `--sigma` / `--step_size` / `--bg_sub` | Ignored by v2 scoring (they still shape `report`/`xrd_stat` plots). | Control the v2 profile with `--fwhm_uvw`/`--bg_cheb` instead. |
+| default Kα₂ + `--wavelength` | The wavelength is **not** what gets simulated (Kα₁ is); it only sets the 2θ window. | Still pass the correct tube average (window), or `--no_ka2` for truly monochromatic data. |
+| `--target_comp` + default `--comp_dev 0.0` | Exact-composition constraint: most random draws fail, screening slows to a crawl and the ledger fills with `fail` rows. | Use `--comp_dev 0.5` unless you genuinely need exact counts. |
+| `--comp_dev` without `--target_comp` | No effect at all. | Add `--target_comp` or remove it. |
+| `--resume` + different `--out_dir` or `--output` | The ledger lives at `out_dir/output_screen_scores.txt`; a different pair silently starts a fresh campaign instead of resuming. | Resume with the campaign's exact `--out_dir`/`--output`. |
+| `--resume` + changed scoring flags | New scores land in the same ledger and heap as the old, incomparable ones. The config-stamp mismatch prints a warning — except for pre-overhaul ledgers, which carry no stamp, so resuming an old legacy-scored ledger under `--score v2` mixes score scales **silently**. | Resume old campaigns only with `--score legacy`; rescore under v2 in a fresh `--out_dir`. |
+| `--resume` + changed `--seed_offset`/`--num_gen` | Only seeds inside the *new* range run, but every ledger-recorded result still counts toward the top-K regardless of range. | Fine for extending; don't shrink the range and expect old seeds to disappear. |
+| `--regen_seed` + flags differing from the campaign | Generation consumes RNG identically only under the same `--input`, `--target_comp`, `--comp_dev`, `--max_thresh`; the lattice additionally depends on `--reference` and the scale-refinement flags. Wrong flags ⇒ a *different*, valid-looking structure with no error. | Copy the flag set from the ledger's `# config:` header; `--reference` is required even for regeneration. |
+| `--keep_per_comp` + loose `--comp_dev` | Every composition in the window gets its own `num_keep` ranked list — dozens of POSCARs at `--comp_dev 1.5`. | Intended, but budget `num_keep × groups` files. |
+| dedup (default) + heavily duplicated top | The heap holds 3×`num_keep`; if more than 2/3 of it is symmetry-equivalent, fewer than `num_keep` unique files are emitted. | Rare in practice; raise `--num_keep` or pass `--no_dedup` to inspect raw ranks. |
+| `--task_timeout 0` + a wedged pymatgen call | The worker occupies its slot until the pool happens to break or the run ends. | Keep a nonzero timeout for unattended campaigns. |
+| `--no_mem_guard` + large `--nproc` | Nothing stands between you and the kernel OOM killer; each kill costs a pool rebuild at 75% size. | Only for debugging on a machine you're watching. |
+| `--peak_min_dist` outside ~0.05–0.15° | Above ~0.3°: genuinely distinct reflections merge on both the experimental and theoretical side, blurring position information. Below ~0.05° with `--no_ka2`: resolved Kα₂ satellites become unmatched experimental peaks that depress every candidate's score. | Stay in 0.05–0.15° for lab Cu data. |
+| `--max_2theta` beyond the reference range | v2 clips to the measured window (harmless). Legacy zero-fills the gap and penalizes candidates with peaks there. | Let the dynamic default and the reference range negotiate. |
+| `--w_pos + --w_prof ≠ 1` | Scores leave [0, 1]. Ranking within a run is unaffected, but scores stop being comparable across runs. | Keep the weights summing to 1. |
+| `--fwhm_uvw` + `--no_fit_fwhm` | `--fwhm_uvw` wins; `--no_fit_fwhm` is redundant. | Pass one or the other. |
+| `--seed_offset` overlapping an earlier campaign, without `--resume` | The same seeds are regenerated and rescored into a separate ledger — duplicated work, and duplicated structures if you pool the outputs. | Extend campaigns with disjoint ranges, or use `--resume` on the original ledger. |
 
 ## Tests
 
