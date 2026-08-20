@@ -61,6 +61,48 @@ class CLIParser:
         self.parser.add_argument("--num_keep", type=int, default=10,
                                  help="Number of best-scoring structures to keep in screen mode (default: 10).")
 
+        self.parser.add_argument("--score", type=str, choices=["v2", "legacy"], default="v2",
+                                 help="Scoring engine for screen/xrd_compare: 'v2' (Q-space stick matching + Rwp) or 'legacy' (cosine + binary peak window). Default: v2.")
+
+        self.parser.add_argument("--pos_tol", type=float, default=0.003,
+                                 help="v2: relative lattice-mismatch tolerance for the peak position kernel (default: 0.003 = 0.3%%).")
+
+        self.parser.add_argument("--pos_tol_inst", type=float, default=0.02,
+                                 help="v2: constant instrumental 2-theta tolerance in degrees added to the position kernel (default: 0.02).")
+
+        self.parser.add_argument("--w_pos", type=float, default=0.5,
+                                 help="v2: weight of the peak-position score in the composite (default: 0.5).")
+
+        self.parser.add_argument("--w_prof", type=float, default=0.5,
+                                 help="v2: weight of the profile (1-Rwp) score in the composite (default: 0.5).")
+
+        self.parser.add_argument("--fwhm_uvw", type=float, nargs=3, default=None, metavar=("U", "V", "W"),
+                                 help="v2: explicit Caglioti U V W (deg^2). Default: fit from the reference peaks.")
+
+        self.parser.add_argument("--no_fit_fwhm", action="store_true",
+                                 help="v2: skip fitting Caglioti U,V,W from the reference; use built-in defaults.")
+
+        self.parser.add_argument("--no_ka2", action="store_true",
+                                 help="v2: disable K-alpha-2 doublet synthesis (then --wavelength is used directly).")
+
+        self.parser.add_argument("--bg_cheb", type=int, default=4,
+                                 help="v2: number of Chebyshev background terms refined inside Rwp; 0 disables (default: 4).")
+
+        self.parser.add_argument("--peak_min_dist", type=float, default=0.10,
+                                 help="v2: minimum experimental peak separation in DEGREES (default: 0.10).")
+
+        self.parser.add_argument("--peak_prominence", type=float, default=0.02,
+                                 help="v2: experimental peak prominence as a fraction of the strongest net peak (default: 0.02).")
+
+        self.parser.add_argument("--peak_height", type=float, default=0.01,
+                                 help="v2: experimental peak height floor as a fraction of the strongest net peak (default: 0.01).")
+
+        self.parser.add_argument("--no_opt_scale", action="store_true",
+                                 help="v2 screen: skip the one-time parent-side lattice-scale refinement against the reference.")
+
+        self.parser.add_argument("--rwp_decimate", type=int, default=4,
+                                 help="v2: decimation factor for the experimental grid used in Rwp (default: 4).")
+
         self.parser.add_argument("--nproc", type=int, default=None,
                                  help="Worker processes for screen mode (default: all cores but one, capped so estimated usage stays below 90%% of RAM).")
 
