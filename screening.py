@@ -31,6 +31,10 @@ from xrd import XRDAnalyzer, XRDComparator, XRDSpectrum
 _SCR = None  # per-worker screening config, set by _screen_init
 
 
+def _alarm_to_timeout(_sig, _frame):
+    raise TimeoutError("task exceeded the per-candidate time limit")
+
+
 def _screen_init(cfg):
     global _SCR
     try:  # env vars alone are unreliable under fork: numpy is already loaded
@@ -44,6 +48,10 @@ def _screen_init(cfg):
         # catchable MemoryError inside this worker instead of an OOM SIGKILL.
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    if cfg.get("task_timeout"):
+        # In-worker alarm: a future-level timeout would abandon the future but
+        # leave the worker wedged; this unwedges the worker itself.
+        signal.signal(signal.SIGALRM, _alarm_to_timeout)
     _SCR = cfg
     if cfg.get("score") == "v2":
         _SCR["scorer"] = scoring.PeakScorer(wavelength=cfg["lam"], pos_tol_rel=cfg["pos_tol"],
@@ -79,6 +87,8 @@ def _screen_worker(seed):
     """
     try:
         cfg = _SCR
+        if cfg.get("task_timeout"):
+            signal.alarm(cfg["task_timeout"])
         struct = _generate_candidate(cfg, seed)
         if struct is None:
             return ("fail", seed)
@@ -104,6 +114,9 @@ def _screen_worker(seed):
         import traceback
         detail = traceback.format_exc(limit=3)
         return ("err", seed, type(exc).__name__, detail)
+    finally:
+        if _SCR.get("task_timeout"):
+            signal.alarm(0)
 
 
 def _read_meminfo():
@@ -337,7 +350,7 @@ def run_screen(args):
 
     cfg = {"base": base_struct, "target": target, "comp_dev": args.comp_dev, "max_thresh": args.max_thresh,
            "wavelength": args.wavelength, "max_2theta": max_2theta, "step": args.step_size, "sigma": args.sigma,
-           "max_attempts": 200, "score": args.score}
+           "max_attempts": 200, "score": args.score, "task_timeout": args.task_timeout}
 
     if args.score == "v2":
         v2 = prepare_v2(args, max_2theta)

@@ -112,6 +112,9 @@ class CLIParser:
         self.parser.add_argument("--no_mem_guard", action="store_true",
                                  help="Disable the RAM budget: no admission cap, no per-worker RLIMIT_AS, no watchdog.")
 
+        self.parser.add_argument("--task_timeout", type=int, default=120,
+                                 help="Per-candidate wall-clock limit in seconds inside each worker; 0 disables (default: 120).")
+
 
     def parse_args(self):
         return self.parser.parse_args()
