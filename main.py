@@ -1,4 +1,8 @@
+import heapq
 import os
+import random
+import time
+from multiprocessing import Pool, cpu_count
 import numpy as np
 from cli import CLIParser
 from io_utils import StructureIO, VasprunParser
@@ -7,6 +11,44 @@ from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from visualization import Visualizer
 from xrd import XRDAnalyzer, XRDSpectrum, XRDComparator
 from pymatgen.core import Composition
+import matplotlib.pyplot as plt
+
+_SCR = None  # per-worker screening config, set by _screen_init
+
+def _screen_init(cfg):
+    global _SCR
+    _SCR = cfg
+    _SCR["analyzer"] = XRDAnalyzer(wavelength=cfg["wavelength"])
+
+def _screen_worker(seed):
+    """Generate one candidate structure and score its XRD match against the reference."""
+    random.seed(seed)
+    cfg = _SCR
+    target = cfg["target"]
+    struct = None
+    for _ in range(cfg["max_attempts"]):
+        target_dict = target.as_dict() if target else None
+        cand = StructureOps.resolve_occupancies(cfg["base"], target_comp=target_dict, max_thresh=cfg["max_thresh"])
+        if not target or all(abs(cand.composition.get(el, 0) - target.get(el, 0)) <= cfg["comp_dev"]
+                             for el in set(target).union(cand.composition)):
+            struct = cand
+            break
+    if struct is None:
+        return None
+
+    grid, intensity = cfg["analyzer"].get_smeared_profile(
+        struct, two_theta_range=(0, cfg["max_2theta"]), step=cfg["step"], sigma=cfg["sigma"])
+    sim_spec = XRDSpectrum(grid, intensity, label="Calculated")
+    res = cfg["comparator"].assess_probability(cfg["ref"], sim_spec)
+    return (seed, res["overall_match_probability"], res["profile_cosine_similarity"],
+            res["peak_matching_score"], struct.composition.formula, StructureIO.poscar_str(struct))
+
+def _mem_total_kb():
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemTotal"):
+                return int(line.split()[1])
+    return None
 
 def main():
     cli = CLIParser()
@@ -64,10 +106,22 @@ def main():
 
             # Generate Data Report
             sga = SpacegroupAnalyzer(struct)
-            print(f"Composition:    {struct.composition.reduced_formula}")
-            print(f"Symmetry Group: {sga.get_space_group_symbol()} (IT number: {sga.get_space_group_number()})")
-            print(f"Volume:         {struct.volume:.4f} Å³")
-            print(f"Lattice Vectors:\n{struct.lattice.matrix}")
+
+            lattice = struct.lattice
+            dist_mat = struct.distance_matrix
+            min_dist = np.min(dist_mat[dist_mat > 0.1]) if len(struct) > 1 else 0.0
+
+            print(f"Formula:        {struct.composition.formula}")
+            print(f"Reduced Comp:   {struct.composition.reduced_formula}")
+            print(f"Density:        {struct.density:.3f} g/cm³")
+            print(f"Num Sites:      {struct.num_sites}")
+            print(f"Symmetry Group: {sga.get_space_group_symbol()} (IT: {sga.get_space_group_number()})")
+            print(f"Crystal System: {sga.get_crystal_system().title()}")
+            print(f"Point Group:    {sga.get_point_group_symbol()}")
+            print(f"Volume:         {lattice.volume:.4f} Å³")
+            print(f"Lattice Params: a={lattice.a:.3f}, b={lattice.b:.3f}, c={lattice.c:.3f} Å")
+            print(f"                α={lattice.alpha:.2f}°, β={lattice.beta:.2f}°, γ={lattice.gamma:.2f}°")
+            print(f"Min Distance:   {min_dist:.3f} Å")
             print(f"Positions (Fractional):")
             for site in struct:
                 print(f"  {site.species_string:3s} : {site.frac_coords}")
@@ -79,6 +133,20 @@ def main():
                 plot_path = os.path.join(out_d, f"{os.path.basename(fp)}_report_vis.png")
                 Visualizer.plot_average_xrd(twotheta, intensity, save_path=plot_path)
                 print(f"[*] Saved Structure XRD Visualization to: {plot_path}")
+
+                plt.figure(figsize=(8, 4))
+                # Extract upper triangle of distance matrix (ignoring self-distances)
+                distances = dist_mat[np.triu_indices_from(dist_mat, k=1)]
+                plt.hist(distances, bins=50, color='#4d9677', alpha=0.8, edgecolor='black')
+                plt.title(f"Pair Distance Distribution - {struct.composition.reduced_formula}")
+                plt.xlabel("Interatomic Distance (Å)")
+                plt.ylabel("Counts")
+                plt.grid(axis='y', alpha=0.3)
+
+                dist_path = os.path.join(out_d, f"{os.path.basename(fp)}_report_distances.png")
+                plt.savefig(dist_path, dpi=300, bbox_inches='tight')
+                plt.close()
+                print(f"[*] Saved Pair Distance Histogram to: {dist_path}")
 
     elif args.mode == "parse":
         print(f"Parsing vasprun files: {args.input}")
@@ -187,6 +255,66 @@ def main():
             plot_path = os.path.join(args.out_dir if args.out_dir else ".", f"{args.output}_comparison.png")
             Visualizer.plot_xrd_comparison(ref_spec, sim_spec, results, save_path=plot_path, opt_vol_ratio=opt_vol_ratio)
             print(f"Saved comparison plot to {plot_path}")
+
+    elif args.mode == "screen":
+        if not getattr(args, 'reference', None):
+            print("Error: --reference file required for screen mode.")
+            return
+
+        base_struct = StructureIO.read_cif(args.input[0])
+        target = Composition(args.target_comp) if getattr(args, 'target_comp', None) else None
+
+        d_min = 1.0
+        ratio = args.wavelength / (2.0 * d_min)
+        max_2theta = args.max_2theta if args.max_2theta is not None else (180.0 if ratio >= 1.0 else np.degrees(np.arcsin(ratio)) * 2.0)
+
+        ref_data = np.loadtxt(args.reference)
+        ref_data = ref_data[ref_data[:, 0] <= max_2theta]
+        bg_val = args.bg_sub if args.bg_sub is not None else np.percentile(ref_data[:, 1], 5)
+        ref_spec = XRDSpectrum(ref_data[:, 0], np.clip(ref_data[:, 1] - bg_val, 0, None), label="Reference/Experiment")
+        ref_spec.extract_peaks()
+
+        nproc = args.nproc if args.nproc else max(1, cpu_count() - 1)
+        # Keep estimated worker footprint (~500 MB each) below 90% of physical RAM
+        mem_kb = _mem_total_kb()
+        if mem_kb:
+            nproc = min(nproc, max(1, int(mem_kb * 0.9 / 500_000)))
+
+        cfg = {"base": base_struct, "target": target, "comp_dev": args.comp_dev, "max_thresh": args.max_thresh,
+               "wavelength": args.wavelength, "max_2theta": max_2theta, "step": args.step_size, "sigma": args.sigma,
+               "ref": ref_spec, "comparator": XRDComparator(tolerance_2theta=0.5), "max_attempts": 200}
+
+        out_d = args.out_dir or "."
+        scores_path = os.path.join(out_d, f"{args.output}_screen_scores.txt")
+        print(f"Screening {args.num_gen} candidates from {args.input[0]} against {args.reference}")
+        print(f"Wavelength: {args.wavelength} A | max 2-theta: {max_2theta:.2f} deg | target: {target} | workers: {nproc}")
+
+        best, n_fail, t0 = [], 0, time.time()
+        with open(scores_path, "w") as score_log, \
+             Pool(nproc, initializer=_screen_init, initargs=(cfg,), maxtasksperchild=500) as pool:
+            score_log.write("# seed  overall  profile_cos  peak_score  formula\n")
+            for n_done, res in enumerate(pool.imap_unordered(_screen_worker, range(args.num_gen), chunksize=4), 1):
+                if res is None:
+                    n_fail += 1
+                else:
+                    seed, overall, prof, peak, formula, poscar = res
+                    heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
+                    if len(best) > args.num_keep:
+                        heapq.heappop(best)
+                    score_log.write(f"{res[0]:6d}  {res[1]:.6f}  {res[2]:.6f}  {res[3]:.6f}  {res[4]}\n")
+                if n_done % 500 == 0 or n_done == args.num_gen:
+                    rate = n_done / (time.time() - t0)
+                    eta_min = (args.num_gen - n_done) / rate / 60.0
+                    top = max(best)[0] if best else float('nan')
+                    print(f"[{n_done}/{args.num_gen}] best={top:.4f} failed={n_fail} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+
+        print(f"\nScreening done: {args.num_gen - n_fail} scored, {n_fail} failed composition/geometry constraints.")
+        print(f"All scores written to {scores_path}. Top {len(best)} structures:")
+        for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
+            fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")
+            with open(fp, "w") as f:
+                f.write(poscar)
+            print(f"  rank {rank:02d}: overall={overall:.4f} (profile={prof:.4f}, peaks={peak:.4f}) seed={seed} {formula} -> {fp}")
 
 if __name__ == "__main__":
     main()

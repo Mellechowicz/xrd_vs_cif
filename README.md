@@ -11,6 +11,7 @@ This toolkit is divided into five main operating modes:
 3. `plot`: Parses VASP `vasprun.xml` files and generates high-quality plots for Energy Convergence per ionic step and Total Density of States (DOS).
 4. `xrd_stat`: Computes and smears XRD patterns from one or multiple `POSCAR` files. If multiple files are provided, it calculates an average profile. It can also overlay the calculated profile against an experimental reference spectrum.
 5. `xrd_compare`: An advanced XRD evaluation tool that compares a theoretical structure (`POSCAR`) against an experimental reference (`.txt` or `.csv`). It evaluates profile cosine similarity, peak matching scores, and overall match probability. It also includes an optional lattice volume optimization step (`--opt_vol`) to algorithmically scale the theoretical lattice to best fit the experimental peaks.
+6. `screen`: Combines `randomize` and `xrd_compare` at scale: generates `--num_gen` ordered candidates from a partially occupied CIF in parallel, scores each against an experimental reference, logs all scores, and writes the `--num_keep` best structures as POSCARs.
 
 ## Installation
 
@@ -64,6 +65,13 @@ If the experimental lattice is slightly expanded or contracted due to temperatur
 xrd_comparator --mode xrd_compare --input POSCAR --reference exp_data.txt --opt_vol --opt_tol 1e-3
 ```
 
+### 6. Screen Random Structures Against Experiment
+Generate 10000 candidates, score them against an experimental pattern, and keep the 10 best as POSCARs:
+```bash
+xrd_comparator --mode screen --input structure.cif --reference exp_data.xy --wavelength 1.54185 \
+    --target_comp "Cu32 Si4 S12 Se12" --comp_dev 0.5 --num_gen 10000 --num_keep 10 --out_dir ./screen_out
+```
+
 ## Command-Line Arguments Reference
 
 | Argument | Description | Default |
@@ -82,6 +90,8 @@ xrd_comparator --mode xrd_compare --input POSCAR --reference exp_data.txt --opt_
 | `--step_size`| Grid step size in degrees for the smeared XRD profile. | `0.05` |
 | `--sigma`| Gaussian smearing width for the XRD profile. | `0.15` |
 | `--bg_sub`| Constant to subtract from reference XRD. Auto-calculated (5th percentile) if not set. | `None` |
+| `--num_keep`| Number of best-scoring structures kept in `screen` mode. | `10` |
+| `--nproc`| Worker processes in `screen` mode. Defaults to all cores but one, capped at 90% of RAM. | `None` |
 
 ## Dependencies 
  - `pymatgen~=2025.5.0`
