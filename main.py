@@ -1,6 +1,14 @@
-import heapq
 import os
+
+# OpenBLAS fixes its thread-pool size when the library loads, and pool workers
+# inherit the loaded library through fork, so this must run before the first
+# numpy import anywhere in the process.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import heapq
 import random
+import signal
 import time
 from multiprocessing import Pool, cpu_count
 import numpy as np
@@ -17,31 +25,47 @@ _SCR = None  # per-worker screening config, set by _screen_init
 
 def _screen_init(cfg):
     global _SCR
+    try:  # env vars alone are unreliable under fork: numpy is already loaded
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(1)
+    except ImportError:
+        pass
     _SCR = cfg
     _SCR["analyzer"] = XRDAnalyzer(wavelength=cfg["wavelength"])
 
 def _screen_worker(seed):
-    """Generate one candidate structure and score its XRD match against the reference."""
-    random.seed(seed)
-    cfg = _SCR
-    target = cfg["target"]
-    struct = None
-    for _ in range(cfg["max_attempts"]):
-        target_dict = target.as_dict() if target else None
-        cand = StructureOps.resolve_occupancies(cfg["base"], target_comp=target_dict, max_thresh=cfg["max_thresh"])
-        if not target or all(abs(cand.composition.get(el, 0) - target.get(el, 0)) <= cfg["comp_dev"]
-                             for el in set(target).union(cand.composition)):
-            struct = cand
-            break
-    if struct is None:
-        return None
+    """Generate one candidate structure and score its XRD match against the reference.
 
-    grid, intensity = cfg["analyzer"].get_smeared_profile(
-        struct, two_theta_range=(0, cfg["max_2theta"]), step=cfg["step"], sigma=cfg["sigma"])
-    sim_spec = XRDSpectrum(grid, intensity, label="Calculated")
-    res = cfg["comparator"].assess_probability(cfg["ref"], sim_spec)
-    return (seed, res["overall_match_probability"], res["profile_cosine_similarity"],
-            res["peak_matching_score"], struct.composition.formula, StructureIO.poscar_str(struct))
+    Never raises: one pathological candidate must not kill a multi-hour campaign.
+    Returns ("ok", seed, ...), ("fail", seed) or ("err", seed, exc_name, detail).
+    """
+    try:
+        random.seed(seed)
+        cfg = _SCR
+        target = cfg["target"]
+        struct = None
+        for _ in range(cfg["max_attempts"]):
+            target_dict = target.as_dict() if target else None
+            cand = StructureOps.resolve_occupancies(cfg["base"], target_comp=target_dict, max_thresh=cfg["max_thresh"])
+            if len(cand) == 0:  # every site drawn vacant; get_pattern would raise
+                continue
+            if not target or all(abs(cand.composition.get(el, 0) - target.get(el, 0)) <= cfg["comp_dev"]
+                                 for el in set(target).union(cand.composition)):
+                struct = cand
+                break
+        if struct is None:
+            return ("fail", seed)
+
+        grid, intensity = cfg["analyzer"].get_smeared_profile(
+            struct, two_theta_range=(0, cfg["max_2theta"]), step=cfg["step"], sigma=cfg["sigma"])
+        sim_spec = XRDSpectrum(grid, intensity, label="Calculated")
+        res = cfg["comparator"].assess_probability(cfg["ref"], sim_spec)
+        return ("ok", seed, res["overall_match_probability"], res["profile_cosine_similarity"],
+                res["peak_matching_score"], struct.composition.formula, StructureIO.poscar_str(struct))
+    except Exception as exc:
+        import traceback
+        detail = traceback.format_exc(limit=3)
+        return ("err", seed, type(exc).__name__, detail)
 
 def _mem_total_kb():
     with open("/proc/meminfo") as f:
@@ -289,32 +313,50 @@ def main():
         print(f"Screening {args.num_gen} candidates from {args.input[0]} against {args.reference}")
         print(f"Wavelength: {args.wavelength} A | max 2-theta: {max_2theta:.2f} deg | target: {target} | workers: {nproc}")
 
-        best, n_fail, t0 = [], 0, time.time()
-        with open(scores_path, "w") as score_log, \
-             Pool(nproc, initializer=_screen_init, initargs=(cfg,), maxtasksperchild=500) as pool:
-            score_log.write("# seed  overall  profile_cos  peak_score  formula\n")
-            for n_done, res in enumerate(pool.imap_unordered(_screen_worker, range(args.num_gen), chunksize=4), 1):
-                if res is None:
-                    n_fail += 1
-                else:
-                    seed, overall, prof, peak, formula, poscar = res
-                    heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
-                    if len(best) > args.num_keep:
-                        heapq.heappop(best)
-                    score_log.write(f"{res[0]:6d}  {res[1]:.6f}  {res[2]:.6f}  {res[3]:.6f}  {res[4]}\n")
-                if n_done % 500 == 0 or n_done == args.num_gen:
-                    rate = n_done / (time.time() - t0)
-                    eta_min = (args.num_gen - n_done) / rate / 60.0
-                    top = max(best)[0] if best else float('nan')
-                    print(f"[{n_done}/{args.num_gen}] best={top:.4f} failed={n_fail} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+        errors_path = os.path.join(out_d, f"{args.output}_screen.errors")
+        best, n_fail, n_err, n_done, t0 = [], 0, 0, 0, time.time()
 
-        print(f"\nScreening done: {args.num_gen - n_fail} scored, {n_fail} failed composition/geometry constraints.")
-        print(f"All scores written to {scores_path}. Top {len(best)} structures:")
-        for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
-            fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")
-            with open(fp, "w") as f:
-                f.write(poscar)
-            print(f"  rank {rank:02d}: overall={overall:.4f} (profile={prof:.4f}, peaks={peak:.4f}) seed={seed} {formula} -> {fp}")
+        def _sigterm(_sig, _frame):  # cluster/timeout kills take the same graceful path as Ctrl-C
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, _sigterm)
+
+        try:
+            with open(scores_path, "w") as score_log, \
+                 Pool(nproc, initializer=_screen_init, initargs=(cfg,), maxtasksperchild=500) as pool:
+                score_log.write("# seed  overall  profile_cos  peak_score  formula\n")
+                for n_done, res in enumerate(pool.imap_unordered(_screen_worker, range(args.num_gen), chunksize=4), 1):
+                    if res[0] == "fail":
+                        n_fail += 1
+                    elif res[0] == "err":
+                        n_err += 1
+                        if n_err <= 5:
+                            with open(errors_path, "a") as ef:
+                                ef.write(f"--- seed {res[1]}: {res[2]}\n{res[3]}\n")
+                    else:
+                        _, seed, overall, prof, peak, formula, poscar = res
+                        heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
+                        if len(best) > args.num_keep:
+                            heapq.heappop(best)
+                        score_log.write(f"{seed:6d}  {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
+                    if n_done % 500 == 0 or n_done == args.num_gen:
+                        score_log.flush()
+                        rate = n_done / (time.time() - t0)
+                        eta_min = (args.num_gen - n_done) / rate / 60.0
+                        top = max(best)[0] if best else float('nan')
+                        print(f"[{n_done}/{args.num_gen}] best={top:.4f} failed={n_fail} errors={n_err} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+
+            print(f"\nScreening done: {args.num_gen - n_fail - n_err} scored, {n_fail} failed composition/geometry constraints, {n_err} errored.")
+            if n_err:
+                print(f"First error tracebacks in {errors_path}")
+        except KeyboardInterrupt:
+            print(f"\nInterrupted after {n_done}/{args.num_gen} candidates; writing best-so-far structures.", flush=True)
+        finally:
+            print(f"All scores written to {scores_path}. Top {len(best)} structures:")
+            for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
+                fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")
+                with open(fp, "w") as f:
+                    f.write(poscar)
+                print(f"  rank {rank:02d}: overall={overall:.4f} (profile={prof:.4f}, peaks={peak:.4f}) seed={seed} {formula} -> {fp}")
 
 if __name__ == "__main__":
     main()
