@@ -80,9 +80,23 @@ def _generate_candidate(cfg, seed):
 
 
 def _screen_worker(seed):
+    """Absolute no-raise boundary around _screen_task.
+
+    The SIGALRM can fire inside _screen_task's own except handler or just
+    before its finally disarms it (a task expiring in the same instant it
+    completes), and SystemExit bypasses `except Exception`; anything escaping
+    here would take down the whole pool run instead of costing one seed.
+    """
+    try:
+        return _screen_task(seed)
+    except BaseException as exc:
+        signal.alarm(0)
+        return ("err", seed, type(exc).__name__, f"escaped the task boundary: {exc!r}\n")
+
+
+def _screen_task(seed):
     """Generate one candidate structure and score its XRD match against the reference.
 
-    Never raises: one pathological candidate must not kill a multi-hour campaign.
     Returns ("ok", seed, ...), ("fail", seed) or ("err", seed, exc_name, detail).
     """
     try:
@@ -150,11 +164,13 @@ def _pss_kb(pid):
 class MemoryWatchdog(threading.Thread):
     """Adaptive layer of the RAM budget: polls MemAvailable every 2 s.
 
-    Below `soft` (fraction of MemTotal) it pauses task submission — lossless,
-    since max_tasks_per_child recycling drains leaked memory. Below `hard` it
-    SIGKILLs the fattest worker; the broken-pool recovery in _run_pool then
-    rebuilds with fewer workers. Submission resumes above `resume` (hysteresis).
-    The unconditional per-process ceiling is RLIMIT_AS, set in _screen_init.
+    Below `soft` (fraction of MemTotal) it pauses task submission; in-flight
+    tasks drain and _run_pool's pause deadline rebuilds the pool if pressure
+    never lifts (idle workers retain their peak heap, so waiting alone is not
+    guaranteed to recover). Below `hard` it SIGKILLs the fattest worker; the
+    broken-pool recovery in _run_pool then rebuilds with fewer workers.
+    Submission resumes above `resume` (hysteresis). The unconditional
+    per-process ceiling is RLIMIT_AS, set in _screen_init.
     """
 
     def __init__(self, soft=0.10, hard=0.05, resume=0.15, interval=2.0):
@@ -184,13 +200,19 @@ class MemoryWatchdog(threading.Thread):
                          if (pss := _pss_kb(pid)) is not None]
                 if sized:
                     pss, pid = max(sized)
-                    print(f"Memory watchdog: {frac:.0%} available < {self.hard:.0%}; "
-                          f"killing fattest worker (pid {pid}, {pss // 1024} MB).", flush=True)
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                        self.kills += 1
-                    except OSError:
-                        pass
+                    # re-validate against the live process table right before the
+                    # kill: a reaped worker's pid could be recycled by the OS, and
+                    # SIGKILLing a recycled pid would hit an unrelated process
+                    processes = getattr(self._executor, "_processes", None) or {}
+                    proc = processes.get(pid)
+                    if proc is not None and proc.is_alive():
+                        print(f"Memory watchdog: {frac:.0%} available < {self.hard:.0%}; "
+                              f"killing fattest worker (pid {pid}, {pss // 1024} MB).", flush=True)
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                            self.kills += 1
+                        except OSError:
+                            pass
                 self.paused = True
             elif frac < self.soft:
                 if not self.paused:
@@ -255,22 +277,35 @@ def prepare_v2(args, max_2theta):
 
 
 def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, watchdog=None,
-              max_tasks_per_child=500):
+              max_tasks_per_child=500, max_strikes=3, pause_deadline=300.0):
     """Drive workers through a bounded in-flight window; survive worker death.
 
     A SIGKILLed worker (OOM killer, memory watchdog) breaks the whole
-    ProcessPoolExecutor. Instead of hanging forever the way Pool.imap_unordered
-    did, every in-flight seed is requeued once and the pool is rebuilt with 25%
-    fewer workers; a seed whose worker dies twice is reported as an error.
-    After the first 2*nproc completions the workers' measured PSS replaces the
-    admission estimate and the pool shrinks if it does not fit the RAM budget.
-    Returns the final worker count.
+    ProcessPoolExecutor; instead of hanging forever the way Pool.imap_unordered
+    did, in-flight seeds are requeued and the pool is rebuilt with 25% fewer
+    workers. After the first 2*nproc completions the workers' measured PSS
+    replaces the admission estimate and the pool shrinks if it does not fit
+    the RAM budget. Returns the final worker count.
+
+    Robustness rules, each earned by a reviewed failure mode:
+    - a seed is abandoned only after being in flight through max_strikes pool
+      breaks (a poisonous seed re-kills its worker reliably; innocent bystanders
+      sharing the window do not accumulate strikes as fast);
+    - two consecutive rebuilds with zero completions abort the run: a
+      permanently failing initializer must not burn every seed as an error;
+    - any unwind cancels the merely-queued 3/4 of the window, so Ctrl-C or
+      SIGTERM waits only for the ~nproc tasks actually running;
+    - a submission pause with no progress for pause_deadline seconds forces a
+      pool rebuild: recycling cannot drain memory while nothing runs, and fresh
+      workers actually return retained heap to the OS.
     """
     ctx = mp.get_context("forkserver")
     pending = deque(seeds)
-    retried = set()
+    strikes = {}
     in_flight = {}
     handled = 0
+    handled_at_break = 0
+    zero_progress_breaks = 0
     warmed_up = False
     while pending or in_flight:
         in_flight = {}
@@ -280,55 +315,85 @@ def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, watchdog=None,
                                      max_tasks_per_child=max_tasks_per_child) as executor:
                 if watchdog is not None:
                     watchdog.attach(executor)
-                while pending or in_flight:
-                    while pending and len(in_flight) < nproc * window_mult \
-                            and not (watchdog is not None and watchdog.paused):
-                        seed = pending.popleft()
-                        in_flight[executor.submit(_screen_worker, seed)] = seed
-                    if not in_flight:
-                        time.sleep(1.0)  # submission paused; wait for memory to recover
-                        continue
-                    done, _ = wait(in_flight, timeout=5.0, return_when=FIRST_COMPLETED)
-                    for future in done:
-                        # pop only after result() succeeds: a future whose worker
-                        # was killed raises here, and its seed must stay in
-                        # in_flight so the recovery path requeues it
-                        result = future.result()
-                        del in_flight[future]
-                        handle_result(result)
-                        handled += 1
-                    if not warmed_up and handled >= 2 * nproc:
-                        warmed_up = True
-                        fits = _measured_admission(executor)
-                        if fits is not None and fits < nproc:
-                            print(f"Measured worker footprint admits only {fits} workers "
-                                  f"in the RAM budget; shrinking pool from {nproc}.", flush=True)
-                            # drain in-flight work first so nothing completes
-                            # unobserved in the dying executor and double-runs
-                            for future in list(in_flight):
-                                result = future.result()
-                                del in_flight[future]
-                                handle_result(result)
-                                handled += 1
-                            nproc = fits
-                            raise _ShrinkPool
+                paused_since = None
+                try:
+                    while pending or in_flight:
+                        while pending and len(in_flight) < nproc * window_mult \
+                                and not (watchdog is not None and watchdog.paused):
+                            seed = pending.popleft()
+                            in_flight[executor.submit(_screen_worker, seed)] = seed
+                        if not in_flight:
+                            if paused_since is None:
+                                paused_since = time.time()
+                            elif time.time() - paused_since > pause_deadline:
+                                print(f"Submission paused {pause_deadline:.0f}s with no "
+                                      f"progress; rebuilding the pool to release worker "
+                                      f"memory.", flush=True)
+                                if watchdog is not None:
+                                    watchdog.paused = False
+                                raise _ShrinkPool
+                            time.sleep(1.0)  # submission paused; wait for memory to recover
+                            continue
+                        paused_since = None
+                        done, _ = wait(in_flight, timeout=5.0, return_when=FIRST_COMPLETED)
+                        for future in done:
+                            # pop only after result() succeeds: a future whose worker
+                            # was killed raises here, and its seed must stay in
+                            # in_flight so the recovery path requeues it
+                            result = future.result()
+                            del in_flight[future]
+                            handle_result(result)
+                            handled += 1
+                        if not warmed_up and handled >= 2 * nproc:
+                            warmed_up = True
+                            fits = _measured_admission(executor)
+                            if fits is not None and fits < nproc:
+                                print(f"Measured worker footprint admits only {fits} workers "
+                                      f"in the RAM budget; shrinking pool from {nproc}.", flush=True)
+                                # drain in-flight work first so nothing completes
+                                # unobserved in the dying executor and double-runs
+                                for future in list(in_flight):
+                                    result = future.result()
+                                    del in_flight[future]
+                                    handle_result(result)
+                                    handled += 1
+                                nproc = fits
+                                raise _ShrinkPool
+                except BaseException:
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    raise
             return nproc
         except _ShrinkPool:
             for seed in in_flight.values():
-                pending.append(seed)  # nothing died; plain resubmit into the smaller pool
+                pending.append(seed)  # nothing died; plain resubmit into the new pool
+            handled_at_break = handled
         except BrokenProcessPool:
+            if handled == handled_at_break:
+                zero_progress_breaks += 1
+                if zero_progress_breaks >= 2:
+                    raise RuntimeError(
+                        "worker pool broke twice with zero completed tasks — the "
+                        "initializer is likely failing in every worker (its traceback "
+                        "is on stderr above); aborting instead of burning seeds"
+                    ) from None
+            else:
+                zero_progress_breaks = 0
+            handled_at_break = handled
+            abandoned = 0
             for seed in in_flight.values():
-                if seed in retried:
+                strikes[seed] = strikes.get(seed, 0) + 1
+                if strikes[seed] >= max_strikes:
+                    abandoned += 1
                     handle_result(("err", seed, "WorkerLost",
-                                   "worker process died twice on this seed; abandoned\n"))
+                                   f"worker died with this seed in flight {strikes[seed]} "
+                                   f"times; abandoned\n"))
                 else:
-                    retried.add(seed)
                     pending.append(seed)
             nproc = max(1, nproc * 3 // 4)
             print(f"Worker pool broke (killed worker?); rebuilding with {nproc} workers, "
-                  f"{len(pending)} seeds requeued.", flush=True)
+                  f"{len(pending)} seeds requeued"
+                  + (f", {abandoned} abandoned" if abandoned else "") + ".", flush=True)
     return nproc
-
 
 class _ShrinkPool(Exception):
     """Internal: rebuild the executor with fewer workers, nothing was lost."""
@@ -439,6 +504,15 @@ def _read_ledger(path):
             if status == "ok" and len(parts) >= 6:
                 ok_rows.append((float(parts[2]), seed, float(parts[3]), float(parts[4]),
                                 " ".join(parts[5:])))
+            elif status not in ("fail", "err") and len(parts) >= 5:
+                # pre-ledger-v2 row: "seed overall prof peak formula", no status
+                # column — those campaigns only logged successes, so restore them
+                # rather than silently marking the seed done with no result
+                try:
+                    ok_rows.append((float(parts[1]), seed, float(parts[2]), float(parts[3]),
+                                    " ".join(parts[4:])))
+                except ValueError:
+                    done.discard(seed)
     return done, ok_rows, stamp
 
 
