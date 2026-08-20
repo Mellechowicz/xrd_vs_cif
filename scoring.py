@@ -126,8 +126,13 @@ DEFAULT_UVW = (0.008, -0.004, 0.010)
 _FWHM_TO_SIGMA = 1.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
 
 
-def caglioti_sigma(twotheta_deg, u, v, w, min_fwhm_deg=0.02):
-    """Gaussian sigma (deg) from the Caglioti law FWHM^2 = U tan^2 + V tan + W."""
+def caglioti_sigma(twotheta_deg, u, v, w, min_fwhm_deg=0.004):
+    """Gaussian sigma (deg) from the Caglioti law FWHM^2 = U tan^2 + V tan + W.
+
+    The floor only guards against a fitted polynomial dipping to zero or
+    negative width; it must stay below real instrument widths, and synchrotron
+    lines run as sharp as ~0.005 deg (lab Cu instruments sit near 0.05-0.1).
+    """
     t = np.tan(np.radians(np.asarray(twotheta_deg, dtype=float) / 2.0))
     fwhm2 = u * t * t + v * t + w
     return np.sqrt(np.clip(fwhm2, min_fwhm_deg ** 2, None)) * _FWHM_TO_SIGMA

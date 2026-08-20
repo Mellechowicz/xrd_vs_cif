@@ -86,3 +86,11 @@ class TestRefineScaleGuard(unittest.TestCase):
         s, score = refine_scale(scorer, exp, [70.0, 80.0], [100.0, 50.0])
         self.assertEqual(s, 1.0)
         self.assertEqual(score, 0.0)
+
+    def test_synchrotron_widths_are_not_floored(self):
+        # OC4-class data has real FWHM ~0.005-0.014 deg; the guard floor must
+        # not clamp them back to lab-instrument widths
+        uvw = (0.03696, -0.00112, 5e-05)  # fit from the OC4 reference
+        fwhm = float(caglioti_sigma(2.0, *uvw)) * 2.0 * np.sqrt(2.0 * np.log(2.0))
+        self.assertLess(fwhm, 0.01)
+        self.assertGreater(fwhm, 0.004)
