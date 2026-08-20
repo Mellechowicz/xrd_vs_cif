@@ -24,8 +24,7 @@ setup(
             "numpy",
             "matplotlib",
             "pymatgen",
-            "scipy",
-            "scikit-learn"
+            "scipy"
             ],
         )
 
