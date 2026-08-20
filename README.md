@@ -110,7 +110,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 
 | Flag | Default | Description | Example |
 |------|---------|-------------|---------|
-| `--wavelength` | `1.54059` | X-ray wavelength in Å. Non-intuitive: with v2 and the Kα doublet on (the default), the simulation always runs at Kα₁ = 1.540598 Å and this flag only sets the 2θ window; it is the true simulation wavelength only with `--no_ka2` or `--score legacy`. For Cu-tube data pass the weighted average. | `--wavelength 1.54185` |
+| `--wavelength` | `1.54059` | X-ray wavelength in Å. A value **outside the Cu band (1.50–1.60 Å)** automatically disables Kα₂ synthesis (so this wavelength is what actually gets simulated) and rescales the angular preprocessing defaults by λ/λ<sub>Kα₁</sub>, with a startup notice. Inside the band, Cu behavior applies: simulation runs at Kα₁ and this flag sets the 2θ window. | `--wavelength 0.1652` |
 | `--reference` | none | Two-column text file (2θ, counts). Required by `screen` and `xrd_compare` — and by `--regen_seed` (see interactions). | `--reference Cu8SiS3Se3_long.xy` |
 | `--max_2theta` | dynamic | Upper 2θ limit. Unset: derived from `--wavelength` at d_min = 1 Å (≈100.9° for Cu). v2 additionally clips to the measured reference range. | `--max_2theta 90` |
 
@@ -120,13 +120,13 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 |------|---------|-------------|---------|
 | `--score` | `v2` | `v2`: one-to-one Q-space stick matching + scale-refined R<sub>wp</sub>. `legacy`: original cosine + binary 0.5° window, kept for comparison with pre-overhaul campaigns. | `--score legacy` |
 | `--pos_tol` | `0.003` | Relative lattice-mismatch tolerance of the position kernel (0.3% in d-spacing). A peak off by 1× the tolerance keeps ~60% of its credit, by 3× essentially none. Tighten to sharpen position discrimination. | `--pos_tol 0.002` |
-| `--pos_tol_inst` | `0.02` | Constant instrumental 2θ tolerance in degrees, added in quadrature — the kernel width floor at low angle. | `--pos_tol_inst 0.03` |
+| `--pos_tol_inst` | `0.02` (Cu) | Constant instrumental 2θ tolerance in degrees, added in quadrature — the kernel width floor at low angle. Auto-scaled by λ/λ<sub>Kα₁</sub> for non-Cu wavelengths. | `--pos_tol_inst 0.03` |
 | `--w_pos`, `--w_prof` | `0.5`, `0.5` | Composite weights: `S = w_pos*S_peak + w_prof*(1-Rwp)`. Not renormalized — keep the sum at 1 or scores leave [0, 1]. | `--w_pos 0.7 --w_prof 0.3` |
 | `--fwhm_uvw U V W` | fit | Explicit Caglioti coefficients in deg² (`FWHM² = U tan²θ + V tanθ + W`). Overrides both the fit and `--no_fit_fwhm`. | `--fwhm_uvw 0.005 -0.003 0.004` |
 | `--no_fit_fwhm` | off | Skip fitting U,V,W from the reference peaks; use built-in lab-instrument defaults. | `--no_fit_fwhm` |
-| `--no_ka2` | off | Disable Kα₂ doublet synthesis. Use for monochromated or synchrotron data — only then is `--wavelength` the actual simulation wavelength. | `--no_ka2 --wavelength 0.7107` |
+| `--no_ka2` | off | Disable Kα₂ doublet synthesis. Automatic for non-Cu wavelengths; pass it explicitly only for **monochromated Cu-band** data (e.g. a Ge(111) incident-beam setup). | `--no_ka2 --wavelength 1.5406` |
 | `--bg_cheb` | `4` | Chebyshev background terms refined inside R<sub>wp</sub> (`0` disables). More terms handle rougher residual backgrounds but eventually start absorbing broad peaks. | `--bg_cheb 6` |
-| `--peak_min_dist` | `0.10` | Degrees. Minimum separation for experimental peak picking, **and** the resolution below which theoretical Kα₁/Kα₂ companions are merged for matching. Sensible range 0.05–0.15 (see interactions). | `--peak_min_dist 0.08` |
+| `--peak_min_dist` | `0.10` (Cu) | Degrees. Minimum separation for experimental peak picking, **and** the resolution below which close theoretical sticks (e.g. Kα₁/Kα₂ companions) are merged for matching. Auto-scaled by λ/λ<sub>Kα₁</sub> for non-Cu wavelengths; sensible Cu range 0.05–0.15 (see interactions). | `--peak_min_dist 0.08` |
 | `--peak_prominence` | `0.02` | Experimental peak prominence threshold, as a fraction of the strongest background-subtracted peak. | `--peak_prominence 0.01` |
 | `--peak_height` | `0.01` | Experimental peak height floor, same units. | `--peak_height 0.005` |
 | `--no_opt_scale` | off | Skip the one-time lattice-scale refinement against the reference before the screen starts. | `--no_opt_scale` |
@@ -168,7 +168,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 |-------------|----------------------|----------------|
 | `--score legacy` + any v2 flag (`--pos_tol`, `--w_pos/--w_prof`, `--fwhm_uvw`, `--no_ka2`, `--bg_cheb`, `--peak_*`, `--rwp_decimate`, `--no_opt_scale`) | Silently ignored. | Drop them, or drop `--score legacy`. |
 | `--score v2` + `--sigma` / `--step_size` / `--bg_sub` | Ignored by v2 scoring (they still shape `report`/`xrd_stat` plots). | Control the v2 profile with `--fwhm_uvw`/`--bg_cheb` instead. |
-| default Kα₂ + `--wavelength` | The wavelength is **not** what gets simulated (Kα₁ is); it only sets the 2θ window. | Still pass the correct tube average (window), or `--no_ka2` for truly monochromatic data. |
+| Cu-band `--wavelength` + default Kα₂ | Within 1.50–1.60 Å the wavelength is **not** what gets simulated (Kα₁ is); it only sets the 2θ window. Outside the band this footgun no longer exists — Kα₂ turns off automatically and the wavelength is simulated as given. | Inside the band, pass the tube average for the window; add `--no_ka2` only for monochromated Cu data. |
 | `--target_comp` + default `--comp_dev 0.0` | Exact-composition constraint: most random draws fail, screening slows to a crawl and the ledger fills with `fail` rows. | Use `--comp_dev 0.5` unless you genuinely need exact counts. |
 | `--comp_dev` without `--target_comp` | No effect at all. | Add `--target_comp` or remove it. |
 | `--resume` + different `--out_dir` or `--output` | The ledger lives at `out_dir/output_screen_scores.txt`; a different pair silently starts a fresh campaign instead of resuming. | Resume with the campaign's exact `--out_dir`/`--output`. |
@@ -179,7 +179,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 | dedup (default) + heavily duplicated top | The heap holds 3×`num_keep`; if more than 2/3 of it is symmetry-equivalent, fewer than `num_keep` unique files are emitted. | Rare in practice; raise `--num_keep` or pass `--no_dedup` to inspect raw ranks. |
 | `--task_timeout 0` + a wedged pymatgen call | The worker occupies its slot until the pool happens to break or the run ends. | Keep a nonzero timeout for unattended campaigns. |
 | `--no_mem_guard` + large `--nproc` | Nothing stands between you and the kernel OOM killer; each kill costs a pool rebuild at 75% size. | Only for debugging on a machine you're watching. |
-| `--peak_min_dist` outside ~0.05–0.15° | Above ~0.3°: genuinely distinct reflections merge on both the experimental and theoretical side, blurring position information. Below ~0.05° with `--no_ka2`: resolved Kα₂ satellites become unmatched experimental peaks that depress every candidate's score. | Stay in 0.05–0.15° for lab Cu data. |
+| `--peak_min_dist` outside ~0.05–0.15° (Cu scale) | Above ~0.3°: genuinely distinct reflections merge on both the experimental and theoretical side, blurring position information. Below ~0.05° with `--no_ka2` on Cu data: resolved Kα₂ satellites become unmatched experimental peaks that depress every candidate's score. | Stay in 0.05–0.15° for lab Cu data; for other wavelengths the auto-scaled default is the right starting point. |
 | `--max_2theta` beyond the reference range | v2 clips to the measured window (harmless). Legacy zero-fills the gap and penalizes candidates with peaks there. | Let the dynamic default and the reference range negotiate. |
 | `--w_pos + --w_prof ≠ 1` | Scores leave [0, 1]. Ranking within a run is unaffected, but scores stop being comparable across runs. | Keep the weights summing to 1. |
 | `--fwhm_uvw` + `--no_fit_fwhm` | `--fwhm_uvw` wins; `--no_fit_fwhm` is redundant. | Pass one or the other. |
