@@ -12,6 +12,7 @@ import heapq
 import multiprocessing as mp
 import random
 import signal
+import threading
 import time
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -37,6 +38,12 @@ def _screen_init(cfg):
         threadpool_limits(1)
     except ImportError:
         pass
+    limit = cfg.get("worker_as_limit")
+    if limit:
+        # Kernel-enforced ceiling: a runaway allocation gets a synchronous,
+        # catchable MemoryError inside this worker instead of an OOM SIGKILL.
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     _SCR = cfg
     if cfg.get("score") == "v2":
         _SCR["scorer"] = scoring.PeakScorer(wavelength=cfg["lam"], pos_tol_rel=cfg["pos_tol"],
@@ -99,12 +106,87 @@ def _screen_worker(seed):
         return ("err", seed, type(exc).__name__, detail)
 
 
-def _mem_total_kb():
+def _read_meminfo():
+    info = {}
     with open("/proc/meminfo") as f:
         for line in f:
-            if line.startswith("MemTotal"):
-                return int(line.split()[1])
-    return None
+            parts = line.split()
+            info[parts[0].rstrip(":")] = int(parts[1])
+    return info  # values in kB
+
+
+def _pss_kb(pid):
+    """Proportional set size of a process — correct under fork/COW sharing."""
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            for line in f:
+                if line.startswith("Pss:"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    try:  # RSS fallback over-counts shared pages but never under-reports
+        with open(f"/proc/{pid}/statm") as f:
+            return int(f.read().split()[1]) * (os.sysconf("SC_PAGE_SIZE") // 1024)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+class MemoryWatchdog(threading.Thread):
+    """Adaptive layer of the RAM budget: polls MemAvailable every 2 s.
+
+    Below `soft` (fraction of MemTotal) it pauses task submission — lossless,
+    since max_tasks_per_child recycling drains leaked memory. Below `hard` it
+    SIGKILLs the fattest worker; the broken-pool recovery in _run_pool then
+    rebuilds with fewer workers. Submission resumes above `resume` (hysteresis).
+    The unconditional per-process ceiling is RLIMIT_AS, set in _screen_init.
+    """
+
+    def __init__(self, soft=0.10, hard=0.05, resume=0.15, interval=2.0):
+        super().__init__(daemon=True)
+        self.soft, self.hard, self.resume_at, self.interval = soft, hard, resume, interval
+        self.paused = False
+        self.kills = 0
+        self._executor = None
+        self._halt = threading.Event()
+
+    def attach(self, executor):
+        self._executor = executor
+
+    def worker_pids(self):
+        processes = getattr(self._executor, "_processes", None) or {}
+        return list(processes)
+
+    def run(self):
+        while not self._halt.wait(self.interval):
+            try:
+                mem = _read_meminfo()
+                frac = mem["MemAvailable"] / mem["MemTotal"]
+            except (OSError, KeyError, ZeroDivisionError):
+                continue
+            if frac < self.hard:
+                sized = [(pss, pid) for pid in self.worker_pids()
+                         if (pss := _pss_kb(pid)) is not None]
+                if sized:
+                    pss, pid = max(sized)
+                    print(f"Memory watchdog: {frac:.0%} available < {self.hard:.0%}; "
+                          f"killing fattest worker (pid {pid}, {pss // 1024} MB).", flush=True)
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        self.kills += 1
+                    except OSError:
+                        pass
+                self.paused = True
+            elif frac < self.soft:
+                if not self.paused:
+                    print(f"Memory watchdog: {frac:.0%} available < {self.soft:.0%}; "
+                          f"pausing submission.", flush=True)
+                self.paused = True
+            elif frac > self.resume_at and self.paused:
+                print(f"Memory watchdog: {frac:.0%} available; resuming submission.", flush=True)
+                self.paused = False
+
+    def halt(self):
+        self._halt.set()
 
 
 def dyn_max_2theta(args, d_min=1.0):
@@ -150,7 +232,7 @@ def prepare_v2(args, max_2theta):
     }
 
 
-def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, should_pause=None,
+def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, watchdog=None,
               max_tasks_per_child=500):
     """Drive workers through a bounded in-flight window; survive worker death.
 
@@ -158,21 +240,27 @@ def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, should_pause=None
     ProcessPoolExecutor. Instead of hanging forever the way Pool.imap_unordered
     did, every in-flight seed is requeued once and the pool is rebuilt with 25%
     fewer workers; a seed whose worker dies twice is reported as an error.
+    After the first 2*nproc completions the workers' measured PSS replaces the
+    admission estimate and the pool shrinks if it does not fit the RAM budget.
     Returns the final worker count.
     """
     ctx = mp.get_context("forkserver")
     pending = deque(seeds)
     retried = set()
     in_flight = {}
+    handled = 0
+    warmed_up = False
     while pending or in_flight:
         in_flight = {}
         try:
             with ProcessPoolExecutor(max_workers=nproc, mp_context=ctx,
                                      initializer=_screen_init, initargs=(cfg,),
                                      max_tasks_per_child=max_tasks_per_child) as executor:
+                if watchdog is not None:
+                    watchdog.attach(executor)
                 while pending or in_flight:
                     while pending and len(in_flight) < nproc * window_mult \
-                            and not (should_pause and should_pause()):
+                            and not (watchdog is not None and watchdog.paused):
                         seed = pending.popleft()
                         in_flight[executor.submit(_screen_worker, seed)] = seed
                     if not in_flight:
@@ -186,7 +274,26 @@ def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, should_pause=None
                         result = future.result()
                         del in_flight[future]
                         handle_result(result)
+                        handled += 1
+                    if not warmed_up and handled >= 2 * nproc:
+                        warmed_up = True
+                        fits = _measured_admission(executor)
+                        if fits is not None and fits < nproc:
+                            print(f"Measured worker footprint admits only {fits} workers "
+                                  f"in the RAM budget; shrinking pool from {nproc}.", flush=True)
+                            # drain in-flight work first so nothing completes
+                            # unobserved in the dying executor and double-runs
+                            for future in list(in_flight):
+                                result = future.result()
+                                del in_flight[future]
+                                handle_result(result)
+                                handled += 1
+                            nproc = fits
+                            raise _ShrinkPool
             return nproc
+        except _ShrinkPool:
+            for seed in in_flight.values():
+                pending.append(seed)  # nothing died; plain resubmit into the smaller pool
         except BrokenProcessPool:
             for seed in in_flight.values():
                 if seed in retried:
@@ -199,6 +306,24 @@ def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, should_pause=None
             print(f"Worker pool broke (killed worker?); rebuilding with {nproc} workers, "
                   f"{len(pending)} seeds requeued.", flush=True)
     return nproc
+
+
+class _ShrinkPool(Exception):
+    """Internal: rebuild the executor with fewer workers, nothing was lost."""
+
+
+def _measured_admission(executor, budget_frac=0.8):
+    """Workers that fit the budget, from measured PSS instead of the estimate."""
+    pss = [kb for pid in (getattr(executor, "_processes", None) or {})
+           if (kb := _pss_kb(pid)) is not None]
+    if not pss:
+        return None
+    try:
+        avail_kb = _read_meminfo()["MemAvailable"]
+    except (OSError, KeyError):
+        return None
+    used_now = sum(pss)
+    return max(1, int((avail_kb + used_now) * budget_frac / max(pss)))
 
 
 def run_screen(args):
@@ -248,10 +373,22 @@ def run_screen(args):
         cfg.update({"ref": ref_spec, "comparator": XRDComparator(tolerance_2theta=0.5)})
 
     nproc = args.nproc if args.nproc else max(1, cpu_count() - 1)
-    # Keep estimated worker footprint (~500 MB each) below 90% of physical RAM
-    mem_kb = _mem_total_kb()
-    if mem_kb:
-        nproc = min(nproc, max(1, int(mem_kb * 0.9 / 500_000)))
+    try:
+        mem = _read_meminfo()
+    except OSError:
+        mem = {}
+    if not args.no_mem_guard:
+        # Admission: size the pool from what is allocatable NOW, not MemTotal
+        # (the old cap assumed 500 MB/worker against total RAM and never bound).
+        est_kb = (args.worker_mem_mb or 350) * 1024
+        if "MemAvailable" in mem:
+            admitted = max(1, int(mem["MemAvailable"] * 0.8 / est_kb))
+            if admitted < nproc:
+                print(f"MemAvailable admits {admitted} workers at ~{est_kb // 1024} MB "
+                      f"each; capping (was {nproc}).")
+                nproc = admitted
+        if "MemTotal" in mem:
+            cfg["worker_as_limit"] = int(max(2 * 2 ** 30, mem["MemTotal"] * 1024 * 0.9 / nproc))
 
     out_d = args.out_dir or "."
     scores_path = os.path.join(out_d, f"{args.output}_screen_scores.txt")
@@ -267,6 +404,11 @@ def run_screen(args):
     def _sigterm(_sig, _frame):  # cluster/timeout kills take the same graceful path as Ctrl-C
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _sigterm)
+
+    watchdog = None
+    if not args.no_mem_guard:
+        watchdog = MemoryWatchdog()
+        watchdog.start()
 
     try:
         with open(scores_path, "w") as score_log:
@@ -295,7 +437,7 @@ def run_screen(args):
                     print(f"[{state['done']}/{n_total}] best={top:.4f} failed={state['fail']} "
                           f"errors={state['err']} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
 
-            _run_pool(cfg, range(args.num_gen), nproc, handle)
+            _run_pool(cfg, range(args.num_gen), nproc, handle, watchdog=watchdog)
 
         print(f"\nScreening done: {n_total - state['fail'] - state['err']} scored, "
               f"{state['fail']} failed composition/geometry constraints, {state['err']} errored.")
@@ -304,6 +446,8 @@ def run_screen(args):
     except KeyboardInterrupt:
         print(f"\nInterrupted after {state['done']}/{n_total} candidates; writing best-so-far structures.", flush=True)
     finally:
+        if watchdog is not None:
+            watchdog.halt()
         print(f"All scores written to {scores_path}. Top {len(best)} structures:")
         for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
             fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")

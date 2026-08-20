@@ -104,7 +104,13 @@ class CLIParser:
                                  help="v2: decimation factor for the experimental grid used in Rwp (default: 4).")
 
         self.parser.add_argument("--nproc", type=int, default=None,
-                                 help="Worker processes for screen mode (default: all cores but one, capped so estimated usage stays below 90%% of RAM).")
+                                 help="Worker processes for screen mode (default: all cores but one, capped by the memory admission check).")
+
+        self.parser.add_argument("--worker_mem_mb", type=int, default=None,
+                                 help="Estimated per-worker footprint in MB for pool sizing before the measured value takes over (default: 350).")
+
+        self.parser.add_argument("--no_mem_guard", action="store_true",
+                                 help="Disable the RAM budget: no admission cap, no per-worker RLIMIT_AS, no watchdog.")
 
 
     def parse_args(self):
