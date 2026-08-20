@@ -7,7 +7,7 @@ tan(theta)-growing 2-theta shift a fixed angular window cannot represent.
 """
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, percentile_filter
-from scipy.optimize import linear_sum_assignment
+from scipy.optimize import linear_sum_assignment, minimize_scalar
 from scipy.signal import find_peaks
 
 CU_KA1 = 1.540598
@@ -267,3 +267,55 @@ def extract_exp_sticks(twotheta, net_counts, min_dist_deg=0.10, prominence_frac=
     idx, _ = find_peaks(net, height=height_frac * top, prominence=prominence_frac * top,
                         distance=max(1, int(round(min_dist_deg / step))))
     return tt[idx], net[idx]
+
+
+def refine_scale(peak_scorer, exp_prep, theo_twotheta, theo_intensity,
+                 bounds=(0.95, 1.05), n_grid=101):
+    """Best isotropic lattice scale s (d -> s*d): coarse grid scan, local refine.
+
+    Scanning happens on the stick score, where scaling is the multiplication
+    Q -> Q/s — microseconds per point — and the bounded local minimizer only
+    runs inside the winning bracket, where the smooth kernel objective is
+    actually unimodal (the precondition the legacy optimize_lattice_scale
+    silently violated on its multimodal piecewise-constant objective).
+    Returns (s, score_at_s).
+    """
+    qt = q_of_twotheta(theo_twotheta, peak_scorer.wavelength)
+    it = np.asarray(theo_intensity, dtype=float)
+    grid = np.linspace(bounds[0], bounds[1], n_grid)
+    scores = np.array([peak_scorer.score_prepared(exp_prep, qt / s, it) for s in grid])
+    i0 = int(np.argmax(scores))
+    ds = grid[1] - grid[0]
+    lo, hi = max(bounds[0], grid[i0] - 2 * ds), min(bounds[1], grid[i0] + 2 * ds)
+    result = minimize_scalar(lambda s: -peak_scorer.score_prepared(exp_prep, qt / s, it),
+                             bounds=(lo, hi), method="bounded", options={"xatol": 1e-5})
+    if -result.fun >= scores[i0]:
+        return float(result.x), float(-result.fun)
+    return float(grid[i0]), float(scores[i0])
+
+
+def m20(exp_twotheta, calc_twotheta, wavelength, n_lines=20):
+    """de Wolff figure of merit: does this lattice index the observed lines at all?
+
+    A one-time pre-launch diagnostic (constant across a shared-lattice screen,
+    so never part of the per-candidate score). Values above ~10 mean the
+    reference pattern is indexed by the candidate lattice; low values catch
+    wrong-wavelength / wrong-phase mistakes before hours are spent.
+    Pass K-alpha-1-only calculated sticks.
+    """
+    def q_inv_d2(tt):
+        d = wavelength / (2.0 * np.sin(np.radians(np.asarray(tt, dtype=float) / 2.0)))
+        return 1.0 / d ** 2
+
+    q_obs = np.sort(q_inv_d2(exp_twotheta))
+    q_cal = np.sort(q_inv_d2(calc_twotheta))
+    if len(q_obs) < 3 or len(q_cal) == 0:
+        return float("nan")
+    n = min(n_lines, len(q_obs))
+    q_obs = q_obs[:n]
+    q_last = q_obs[-1]
+    eps = float(np.mean(np.min(np.abs(q_obs[:, None] - q_cal[None, :]), axis=1)))
+    n_calc = int(np.sum(q_cal <= q_last * 1.001))
+    if n_calc == 0:
+        return 0.0
+    return float(q_last / (2.0 * max(eps, 1e-12) * n_calc))
