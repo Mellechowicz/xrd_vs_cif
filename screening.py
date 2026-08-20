@@ -227,6 +227,47 @@ class MemoryWatchdog(threading.Thread):
         self._halt.set()
 
 
+CU_BAND = (1.50, 1.60)  # Ka1 1.5406, Ka2 1.5444, weighted average 1.54185
+_CU_DEFAULT_WAVELENGTH = 1.54059
+_CU_PEAK_MIN_DIST = 0.10
+_CU_POS_TOL_INST = 0.02
+
+
+def resolve_instrument(args):
+    """Resolve wavelength-dependent preprocessing defaults in place.
+
+    The angular defaults (peak separation, instrumental tolerance) and the
+    Ka1/Ka2 doublet are Cu-tube calibrations. Inside the Cu band they apply
+    verbatim, keeping historical results bit-identical. Any other wavelength
+    automatically disables Ka2 synthesis — so the given wavelength is what
+    actually gets simulated — and rescales the angular defaults by
+    wavelength/Ka1, since peak positions compress proportionally (sin(theta)
+    scales with lambda). Explicitly passed flags always win, and every
+    adjustment is announced.
+    """
+    if args.wavelength is None:
+        args.wavelength = _CU_DEFAULT_WAVELENGTH
+    cu_like = CU_BAND[0] <= args.wavelength <= CU_BAND[1]
+    scale = 1.0 if cu_like else args.wavelength / scoring.CU_KA1
+
+    notes = []
+    if not cu_like and not args.no_ka2:
+        args.no_ka2 = True
+        notes.append("Ka2 synthesis off")
+    if args.peak_min_dist is None:
+        args.peak_min_dist = _CU_PEAK_MIN_DIST * scale
+        if not cu_like:
+            notes.append(f"peak_min_dist -> {args.peak_min_dist:.4f} deg")
+    if args.pos_tol_inst is None:
+        args.pos_tol_inst = _CU_POS_TOL_INST * scale
+        if not cu_like:
+            notes.append(f"pos_tol_inst -> {args.pos_tol_inst:.4f} deg")
+    if notes:
+        print(f"Non-Cu wavelength {args.wavelength} A: " + ", ".join(notes)
+              + " (auto-calibrated; pass the flags to override).")
+    return args
+
+
 def dyn_max_2theta(args, d_min=1.0):
     ratio = args.wavelength / (2.0 * d_min)
     if args.max_2theta is not None:

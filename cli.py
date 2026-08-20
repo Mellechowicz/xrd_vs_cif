@@ -22,8 +22,8 @@ class CLIParser:
         self.parser.add_argument("--out_format", type=str, choices=["cif", "poscar"], default="cif",
                                  help="Output format for randomized structures (default: cif).")
 
-        self.parser.add_argument("--wavelength", type=float, default=1.54059,
-                                 help="X-ray wavelength in Angstroms for XRD calculation (default: 1.54059).")
+        self.parser.add_argument("--wavelength", type=float, default=None,
+                                 help="X-ray wavelength in Angstroms (default: Cu K-alpha 1.54059). A value outside the Cu band (1.50-1.60) automatically disables Ka2 synthesis and rescales the angular preprocessing defaults.")
 
         self.parser.add_argument("--reference", type=str, default=None,
                                  help="Reference text/csv file (2Theta, Intensity) for compare_xrd mode.")
@@ -67,8 +67,8 @@ class CLIParser:
         self.parser.add_argument("--pos_tol", type=float, default=0.003,
                                  help="v2: relative lattice-mismatch tolerance for the peak position kernel (default: 0.003 = 0.3%%).")
 
-        self.parser.add_argument("--pos_tol_inst", type=float, default=0.02,
-                                 help="v2: constant instrumental 2-theta tolerance in degrees added to the position kernel (default: 0.02).")
+        self.parser.add_argument("--pos_tol_inst", type=float, default=None,
+                                 help="v2: constant instrumental 2-theta tolerance in degrees added to the position kernel (default: 0.02 for Cu, scaled by wavelength/1.5406 otherwise).")
 
         self.parser.add_argument("--w_pos", type=float, default=0.5,
                                  help="v2: weight of the peak-position score in the composite (default: 0.5).")
@@ -88,8 +88,8 @@ class CLIParser:
         self.parser.add_argument("--bg_cheb", type=int, default=4,
                                  help="v2: number of Chebyshev background terms refined inside Rwp; 0 disables (default: 4).")
 
-        self.parser.add_argument("--peak_min_dist", type=float, default=0.10,
-                                 help="v2: minimum experimental peak separation in DEGREES (default: 0.10).")
+        self.parser.add_argument("--peak_min_dist", type=float, default=None,
+                                 help="v2: minimum experimental peak separation in DEGREES (default: 0.10 for Cu, scaled by wavelength/1.5406 otherwise).")
 
         self.parser.add_argument("--peak_prominence", type=float, default=0.02,
                                  help="v2: experimental peak prominence as a fraction of the strongest net peak (default: 0.02).")
