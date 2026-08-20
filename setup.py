@@ -9,10 +9,14 @@ setup(
             "__init__",
             "cli",
             "io_utils",
+            "scoring",
+            "screening",
             "structure_ops",
             "visualization",
             "xrd"
             ],
+        # max_tasks_per_child on ProcessPoolExecutor needs 3.11
+        python_requires=">=3.11",
         # This is the magic part that creates the bash command
         entry_points={
             "console_scripts": [
