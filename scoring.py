@@ -118,3 +118,107 @@ class ProfileScorer:
 
     def score(self, net_counts, raw_counts, calc_profile):
         return 1.0 - self.rwp(net_counts, raw_counts, calc_profile)
+
+
+DEFAULT_UVW = (0.008, -0.004, 0.010)
+_FWHM_TO_SIGMA = 1.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+
+
+def caglioti_sigma(twotheta_deg, u, v, w, min_fwhm_deg=0.02):
+    """Gaussian sigma (deg) from the Caglioti law FWHM^2 = U tan^2 + V tan + W."""
+    t = np.tan(np.radians(np.asarray(twotheta_deg, dtype=float) / 2.0))
+    fwhm2 = u * t * t + v * t + w
+    return np.sqrt(np.clip(fwhm2, min_fwhm_deg ** 2, None)) * _FWHM_TO_SIGMA
+
+
+def synth_profile(stick_twotheta, stick_intensity, grid, uvw=None, sigma=0.15):
+    """Smear a stick pattern onto a 2-theta grid, per-peak Caglioti width if uvw given.
+
+    Unlike the legacy smearing this does not normalize: ProfileScorer refines the
+    scale analytically, so absolute units are irrelevant but relative ones matter.
+    """
+    tt = np.asarray(stick_twotheta, dtype=float)
+    intensity = np.asarray(stick_intensity, dtype=float)
+    grid = np.asarray(grid, dtype=float)
+    if len(tt) == 0:
+        return np.zeros_like(grid)
+    sig = caglioti_sigma(tt, *uvw)[:, None] if uvw is not None else float(sigma)
+    return intensity @ np.exp(-0.5 * ((grid[None, :] - tt[:, None]) / sig) ** 2)
+
+
+def ka2_sticks(twotheta, intensity, lam1=CU_KA1, lam2=CU_KA2, ratio=KA2_RATIO):
+    """Append the K-alpha-2 companion of every K-alpha-1 stick (Bragg transform)."""
+    tt = np.asarray(twotheta, dtype=float)
+    intensity = np.asarray(intensity, dtype=float)
+    sin2 = np.sin(np.radians(tt / 2.0)) * (lam2 / lam1)
+    ok = sin2 < 1.0
+    tt2 = 2.0 * np.degrees(np.arcsin(sin2[ok]))
+    out_tt = np.concatenate([tt, tt2])
+    out_int = np.concatenate([intensity, ratio * intensity[ok]])
+    order = np.argsort(out_tt)
+    return out_tt[order], out_int[order]
+
+
+def theoretical_sticks(structure, calculator, two_theta_range, ka2=True):
+    """Discrete diffraction sticks for a structure; calculator must use CU_KA1
+    when ka2 is on, so the doublet lands where the experiment has it."""
+    lo, hi = two_theta_range
+    pattern = calculator.get_pattern(structure, two_theta_range=(lo, hi))
+    tt = np.asarray(pattern.x, dtype=float)
+    intensity = np.asarray(pattern.y, dtype=float)
+    if ka2:
+        tt, intensity = ka2_sticks(tt, intensity)
+        keep = (tt >= lo) & (tt <= hi)
+        tt, intensity = tt[keep], intensity[keep]
+    return tt, intensity
+
+
+def fit_caglioti(grid_twotheta, net_counts, peak_twotheta, top_n=10,
+                 window_deg=0.5, min_peaks=4):
+    """Fit U, V, W from measured peak widths; falls back to DEFAULT_UVW.
+
+    Width is taken as twice the LEFT half-width at half maximum: the K-alpha-2
+    satellite always sits on the right flank of its K-alpha-1 line, so the left
+    flank is the clean one.
+    """
+    grid = np.asarray(grid_twotheta, dtype=float)
+    net = np.asarray(net_counts, dtype=float)
+    order = np.argsort(net[np.searchsorted(grid, peak_twotheta).clip(0, len(grid) - 1)])[::-1]
+    tans, fwhm2s = [], []
+    for idx in order[:top_n * 2]:
+        center = float(np.asarray(peak_twotheta)[idx])
+        mask = np.abs(grid - center) <= window_deg
+        if mask.sum() < 8:
+            continue
+        seg_tt, seg = grid[mask], net[mask]
+        peak_pos = seg_tt[np.argmax(seg)]
+        baseline = seg.min()
+        half = baseline + 0.5 * (seg.max() - baseline)
+        left = seg_tt <= peak_pos
+        below = np.where(seg[left] < half)[0]
+        if len(below) == 0:
+            continue
+        i = below[-1]
+        lt, lv = seg_tt[left], seg[left]
+        if i + 1 >= len(lt):
+            continue
+        # linear interpolation of the half-max crossing on the left flank
+        frac = (half - lv[i]) / max(lv[i + 1] - lv[i], 1e-12)
+        crossing = lt[i] + frac * (lt[i + 1] - lt[i])
+        hwhm = peak_pos - crossing
+        if hwhm <= 0:
+            continue
+        tans.append(np.tan(np.radians(peak_pos / 2.0)))
+        fwhm2s.append((2.0 * hwhm) ** 2)
+        if len(tans) >= top_n:
+            break
+
+    if len(tans) < min_peaks:
+        return DEFAULT_UVW, 0
+    t = np.asarray(tans)
+    design = np.column_stack([t * t, t, np.ones_like(t)])
+    (u, v, w), *_ = np.linalg.lstsq(design, np.asarray(fwhm2s), rcond=None)
+    check = u * t * t + v * t + w
+    if not np.all(np.isfinite([u, v, w])) or np.any(check <= 0):
+        return DEFAULT_UVW, 0
+    return (float(u), float(v), float(w)), len(tans)
