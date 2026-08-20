@@ -104,7 +104,25 @@ class CLIParser:
                                  help="v2: decimation factor for the experimental grid used in Rwp (default: 4).")
 
         self.parser.add_argument("--nproc", type=int, default=None,
-                                 help="Worker processes for screen mode (default: all cores but one, capped so estimated usage stays below 90%% of RAM).")
+                                 help="Worker processes for screen mode (default: all cores but one, capped by the memory admission check).")
+
+        self.parser.add_argument("--worker_mem_mb", type=int, default=None,
+                                 help="Estimated per-worker footprint in MB for pool sizing before the measured value takes over (default: 350).")
+
+        self.parser.add_argument("--no_mem_guard", action="store_true",
+                                 help="Disable the RAM budget: no admission cap, no per-worker RLIMIT_AS, no watchdog.")
+
+        self.parser.add_argument("--task_timeout", type=int, default=120,
+                                 help="Per-candidate wall-clock limit in seconds inside each worker; 0 disables (default: 120).")
+
+        self.parser.add_argument("--resume", action="store_true",
+                                 help="Screen: skip seeds already recorded in the ledger and rebuild the top-K from it.")
+
+        self.parser.add_argument("--seed_offset", type=int, default=0,
+                                 help="Screen: first seed of the campaign, so follow-up runs can sample new candidates (default: 0).")
+
+        self.parser.add_argument("--regen_seed", type=int, default=None,
+                                 help="Screen: regenerate the structure for one ledger seed and exit (same input/flags as the campaign).")
 
 
     def parse_args(self):
