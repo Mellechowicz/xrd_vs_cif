@@ -10,7 +10,7 @@ import numpy as np
 import scoring
 from cli import CLIParser
 from io_utils import StructureIO, VasprunParser
-from screening import dyn_max_2theta, prepare_v2, run_regen, run_screen
+from screening import dyn_max_2theta, prepare_v2, resolve_instrument, run_regen, run_screen
 from structure_ops import StructureOps, StructureAnalyzer
 from pymatgen.analysis.diffraction.xrd import XRDCalculator
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
@@ -22,6 +22,7 @@ import matplotlib.pyplot as plt
 def main():
     cli = CLIParser()
     args = cli.parse_args()
+    resolve_instrument(args)
 
     # Create output directory if it doesn't exist
     if args.out_dir and not os.path.exists(args.out_dir):
