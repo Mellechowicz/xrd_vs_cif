@@ -339,11 +339,8 @@ def _measured_admission(executor, budget_frac=0.8):
     return max(1, int((avail_kb + used_now) * budget_frac / max(pss)))
 
 
-def run_screen(args):
-    if not getattr(args, 'reference', None):
-        print("Error: --reference file required for screen mode.")
-        return
-
+def _build_cfg(args):
+    """Load inputs and preprocess the reference into the shared worker config."""
     base_struct = StructureIO.read_cif(args.input[0])
     target = Composition(args.target_comp) if getattr(args, 'target_comp', None) else None
     max_2theta = dyn_max_2theta(args)
@@ -384,6 +381,80 @@ def run_screen(args):
         ref_spec = XRDSpectrum(ref_data[:, 0], np.clip(ref_data[:, 1] - bg_val, 0, None), label="Reference/Experiment")
         ref_spec.extract_peaks()
         cfg.update({"ref": ref_spec, "comparator": XRDComparator(tolerance_2theta=0.5)})
+    return cfg
+
+
+def run_regen(args):
+    """Regenerate one candidate from its ledger seed (generation is
+    seed-deterministic; scoring consumes no randomness)."""
+    cfg = _build_cfg(args)
+    struct = _generate_candidate(cfg, args.regen_seed)
+    if struct is None:
+        print(f"Seed {args.regen_seed} never met the composition/geometry constraints.")
+        return
+    fp = os.path.join(args.out_dir or ".", f"POSCAR_{args.output}_seed{args.regen_seed}.vasp")
+    StructureIO.write_poscar(struct, fp)
+    print(f"Regenerated seed {args.regen_seed}: {struct.composition.formula} -> {fp}")
+
+
+def _config_stamp(args):
+    import json
+    keys = ["score", "wavelength", "max_2theta", "target_comp", "comp_dev", "max_thresh",
+            "sigma", "step_size", "pos_tol", "pos_tol_inst", "w_pos", "w_prof", "bg_cheb",
+            "no_ka2", "no_fit_fwhm", "fwhm_uvw", "no_opt_scale", "peak_min_dist",
+            "peak_prominence", "peak_height", "rwp_decimate", "seed_offset"]
+    return json.dumps({k: getattr(args, k, None) for k in keys}, sort_keys=True)
+
+
+def _read_ledger(path):
+    """Parse a ledger: (done seeds, ok rows as heap tuples sans POSCAR, config stamp)."""
+    done, ok_rows, stamp = set(), [], None
+    with open(path) as f:
+        for line in f:
+            if line.startswith("# config:"):
+                stamp = line[len("# config:"):].strip()
+                continue
+            if line.startswith("#") or not line.strip():
+                continue
+            parts = line.split()
+            if len(parts) < 2 or not parts[0].isdigit():
+                continue
+            seed, status = int(parts[0]), parts[1]
+            done.add(seed)
+            if status == "ok" and len(parts) >= 6:
+                ok_rows.append((float(parts[2]), seed, float(parts[3]), float(parts[4]),
+                                " ".join(parts[5:])))
+    return done, ok_rows, stamp
+
+
+def _write_topk(best, out_d, output, lbl_a, lbl_b, cfg=None, announce=True):
+    """Atomically write the ranked POSCARs; regenerate resume-restored entries
+    (POSCAR None) from their seed when cfg is given."""
+    if not best:
+        return
+    os.makedirs(out_d, exist_ok=True)
+    for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
+        if poscar is None:
+            if cfg is None:
+                continue  # cheap checkpoint pass; the final write regenerates
+            struct = _generate_candidate(cfg, seed)
+            if struct is None:
+                continue
+            poscar = StructureIO.poscar_str(struct)
+        fp = os.path.join(out_d, f"POSCAR_{output}_rank{rank:02d}.vasp")
+        with open(fp + ".tmp", "w") as f:
+            f.write(poscar)
+        os.replace(fp + ".tmp", fp)
+        if announce:
+            print(f"  rank {rank:02d}: overall={overall:.4f} ({lbl_a}={prof:.4f}, "
+                  f"{lbl_b}={peak:.4f}) seed={seed} {formula} -> {fp}")
+
+
+def run_screen(args):
+    if not getattr(args, 'reference', None):
+        print("Error: --reference file required for screen mode.")
+        return
+    cfg = _build_cfg(args)
 
     nproc = args.nproc if args.nproc else max(1, cpu_count() - 1)
     try:
@@ -405,14 +476,34 @@ def run_screen(args):
 
     out_d = args.out_dir or "."
     scores_path = os.path.join(out_d, f"{args.output}_screen_scores.txt")
-    print(f"Screening {args.num_gen} candidates from {args.input[0]} against {args.reference}")
-    print(f"Wavelength: {args.wavelength} A | max 2-theta: {max_2theta:.2f} deg | target: {target} | workers: {nproc}")
-
     errors_path = os.path.join(out_d, f"{args.output}_screen.errors")
     lbl_a, lbl_b = ("s_prof", "s_peak") if args.score == "v2" else ("profile_cos", "peak_score")
-    best, t0 = [], time.time()
+    stamp = _config_stamp(args)
+
+    best = []
+    all_seeds = range(args.seed_offset, args.seed_offset + args.num_gen)
+    seeds = list(all_seeds)
+    resuming = args.resume and os.path.exists(scores_path)
+    if resuming:
+        done_seeds, ok_rows, old_stamp = _read_ledger(scores_path)
+        if old_stamp is not None and old_stamp != stamp:
+            print("WARNING: resuming with a different configuration than the ledger "
+                  "records; old and new scores may not be comparable.")
+        for row in ok_rows:
+            heapq.heappush(best, row + (None,))
+            if len(best) > args.num_keep:
+                heapq.heappop(best)
+        seeds = [s for s in all_seeds if s not in done_seeds]
+        print(f"Resuming: {len(all_seeds) - len(seeds)} of {args.num_gen} seeds already "
+              f"in the ledger; {len(seeds)} to go.")
+
+    n_total = len(seeds)
+    print(f"Screening {n_total} candidates from {args.input[0]} against {args.reference}")
+    print(f"Wavelength: {args.wavelength} A | max 2-theta: {cfg['max_2theta']:.2f} deg | "
+          f"target: {cfg['target']} | workers: {nproc}")
+
     state = {"done": 0, "fail": 0, "err": 0}
-    n_total = args.num_gen
+    t0 = time.time()
 
     def _sigterm(_sig, _frame):  # cluster/timeout kills take the same graceful path as Ctrl-C
         raise KeyboardInterrupt
@@ -424,46 +515,54 @@ def run_screen(args):
         watchdog.start()
 
     try:
-        with open(scores_path, "w") as score_log:
-            score_log.write(f"# seed  overall  {lbl_a}  {lbl_b}  formula\n")
+        with open(scores_path, "a" if resuming else "w", buffering=1) as score_log:
+            if not resuming:
+                score_log.write("# rsfc screen ledger v2\n")
+                score_log.write(f"# config: {stamp}\n")
+                score_log.write(f"# columns: seed  status  overall  {lbl_a}  {lbl_b}  formula\n")
 
             def handle(res):
                 state["done"] += 1
+                seed = res[1]
                 if res[0] == "fail":
                     state["fail"] += 1
+                    score_log.write(f"{seed:6d}  fail  -  -  -  -\n")
                 elif res[0] == "err":
                     state["err"] += 1
+                    score_log.write(f"{seed:6d}  err   -  -  -  {res[2]}\n")
                     if state["err"] <= 5:
                         with open(errors_path, "a") as ef:
-                            ef.write(f"--- seed {res[1]}: {res[2]}\n{res[3]}\n")
+                            ef.write(f"--- seed {seed}: {res[2]}\n{res[3]}\n")
                 else:
                     _, seed, overall, prof, peak, formula, poscar = res
                     heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
                     if len(best) > args.num_keep:
                         heapq.heappop(best)
-                    score_log.write(f"{seed:6d}  {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
+                    score_log.write(f"{seed:6d}  ok    {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
                 if state["done"] % 500 == 0 or state["done"] == n_total:
                     score_log.flush()
+                    os.fsync(score_log.fileno())
                     rate = state["done"] / (time.time() - t0)
                     eta_min = (n_total - state["done"]) / rate / 60.0
-                    top = max(best)[0] if best else float('nan')
+                    top = max(best)[0] if best else float("nan")
                     print(f"[{state['done']}/{n_total}] best={top:.4f} failed={state['fail']} "
                           f"errors={state['err']} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+                if state["done"] % 1000 == 0:
+                    _write_topk(best, os.path.join(out_d, "checkpoint"), args.output,
+                                lbl_a, lbl_b, announce=False)
 
-            _run_pool(cfg, range(args.num_gen), nproc, handle, watchdog=watchdog)
+            if seeds:
+                _run_pool(cfg, seeds, nproc, handle, watchdog=watchdog)
 
         print(f"\nScreening done: {n_total - state['fail'] - state['err']} scored, "
               f"{state['fail']} failed composition/geometry constraints, {state['err']} errored.")
         if state["err"]:
             print(f"First error tracebacks in {errors_path}")
     except KeyboardInterrupt:
-        print(f"\nInterrupted after {state['done']}/{n_total} candidates; writing best-so-far structures.", flush=True)
+        print(f"\nInterrupted after {state['done']}/{n_total} candidates; "
+              f"writing best-so-far structures.", flush=True)
     finally:
         if watchdog is not None:
             watchdog.halt()
         print(f"All scores written to {scores_path}. Top {len(best)} structures:")
-        for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
-            fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")
-            with open(fp, "w") as f:
-                f.write(poscar)
-            print(f"  rank {rank:02d}: overall={overall:.4f} ({lbl_a}={prof:.4f}, {lbl_b}={peak:.4f}) seed={seed} {formula} -> {fp}")
+        _write_topk(best, out_d, args.output, lbl_a, lbl_b, cfg=cfg, announce=True)
