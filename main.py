@@ -1,5 +1,12 @@
-import heapq
 import os
+
+# OpenBLAS fixes its thread-pool size when the library loads, and pool workers
+# inherit the loaded library through fork, so this must run before the first
+# numpy import anywhere in the process.
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
+import heapq
 import random
 import time
 from multiprocessing import Pool, cpu_count
@@ -17,6 +24,11 @@ _SCR = None  # per-worker screening config, set by _screen_init
 
 def _screen_init(cfg):
     global _SCR
+    try:  # env vars alone are unreliable under fork: numpy is already loaded
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(1)
+    except ImportError:
+        pass
     _SCR = cfg
     _SCR["analyzer"] = XRDAnalyzer(wavelength=cfg["wavelength"])
 
