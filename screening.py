@@ -9,10 +9,14 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
     os.environ.setdefault(_var, "1")
 
 import heapq
+import multiprocessing as mp
 import random
 import signal
 import time
-from multiprocessing import Pool, cpu_count
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from multiprocessing import cpu_count
 
 import numpy as np
 
@@ -146,6 +150,57 @@ def prepare_v2(args, max_2theta):
     }
 
 
+def _run_pool(cfg, seeds, nproc, handle_result, window_mult=4, should_pause=None,
+              max_tasks_per_child=500):
+    """Drive workers through a bounded in-flight window; survive worker death.
+
+    A SIGKILLed worker (OOM killer, memory watchdog) breaks the whole
+    ProcessPoolExecutor. Instead of hanging forever the way Pool.imap_unordered
+    did, every in-flight seed is requeued once and the pool is rebuilt with 25%
+    fewer workers; a seed whose worker dies twice is reported as an error.
+    Returns the final worker count.
+    """
+    ctx = mp.get_context("forkserver")
+    pending = deque(seeds)
+    retried = set()
+    in_flight = {}
+    while pending or in_flight:
+        in_flight = {}
+        try:
+            with ProcessPoolExecutor(max_workers=nproc, mp_context=ctx,
+                                     initializer=_screen_init, initargs=(cfg,),
+                                     max_tasks_per_child=max_tasks_per_child) as executor:
+                while pending or in_flight:
+                    while pending and len(in_flight) < nproc * window_mult \
+                            and not (should_pause and should_pause()):
+                        seed = pending.popleft()
+                        in_flight[executor.submit(_screen_worker, seed)] = seed
+                    if not in_flight:
+                        time.sleep(1.0)  # submission paused; wait for memory to recover
+                        continue
+                    done, _ = wait(in_flight, timeout=5.0, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        # pop only after result() succeeds: a future whose worker
+                        # was killed raises here, and its seed must stay in
+                        # in_flight so the recovery path requeues it
+                        result = future.result()
+                        del in_flight[future]
+                        handle_result(result)
+            return nproc
+        except BrokenProcessPool:
+            for seed in in_flight.values():
+                if seed in retried:
+                    handle_result(("err", seed, "WorkerLost",
+                                   "worker process died twice on this seed; abandoned\n"))
+                else:
+                    retried.add(seed)
+                    pending.append(seed)
+            nproc = max(1, nproc * 3 // 4)
+            print(f"Worker pool broke (killed worker?); rebuilding with {nproc} workers, "
+                  f"{len(pending)} seeds requeued.", flush=True)
+    return nproc
+
+
 def run_screen(args):
     if not getattr(args, 'reference', None):
         print("Error: --reference file required for screen mode.")
@@ -205,22 +260,25 @@ def run_screen(args):
 
     errors_path = os.path.join(out_d, f"{args.output}_screen.errors")
     lbl_a, lbl_b = ("s_prof", "s_peak") if args.score == "v2" else ("profile_cos", "peak_score")
-    best, n_fail, n_err, n_done, t0 = [], 0, 0, 0, time.time()
+    best, t0 = [], time.time()
+    state = {"done": 0, "fail": 0, "err": 0}
+    n_total = args.num_gen
 
     def _sigterm(_sig, _frame):  # cluster/timeout kills take the same graceful path as Ctrl-C
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _sigterm)
 
     try:
-        with open(scores_path, "w") as score_log, \
-             Pool(nproc, initializer=_screen_init, initargs=(cfg,), maxtasksperchild=500) as pool:
+        with open(scores_path, "w") as score_log:
             score_log.write(f"# seed  overall  {lbl_a}  {lbl_b}  formula\n")
-            for n_done, res in enumerate(pool.imap_unordered(_screen_worker, range(args.num_gen), chunksize=4), 1):
+
+            def handle(res):
+                state["done"] += 1
                 if res[0] == "fail":
-                    n_fail += 1
+                    state["fail"] += 1
                 elif res[0] == "err":
-                    n_err += 1
-                    if n_err <= 5:
+                    state["err"] += 1
+                    if state["err"] <= 5:
                         with open(errors_path, "a") as ef:
                             ef.write(f"--- seed {res[1]}: {res[2]}\n{res[3]}\n")
                 else:
@@ -229,18 +287,22 @@ def run_screen(args):
                     if len(best) > args.num_keep:
                         heapq.heappop(best)
                     score_log.write(f"{seed:6d}  {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
-                if n_done % 500 == 0 or n_done == args.num_gen:
+                if state["done"] % 500 == 0 or state["done"] == n_total:
                     score_log.flush()
-                    rate = n_done / (time.time() - t0)
-                    eta_min = (args.num_gen - n_done) / rate / 60.0
+                    rate = state["done"] / (time.time() - t0)
+                    eta_min = (n_total - state["done"]) / rate / 60.0
                     top = max(best)[0] if best else float('nan')
-                    print(f"[{n_done}/{args.num_gen}] best={top:.4f} failed={n_fail} errors={n_err} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+                    print(f"[{state['done']}/{n_total}] best={top:.4f} failed={state['fail']} "
+                          f"errors={state['err']} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
 
-        print(f"\nScreening done: {args.num_gen - n_fail - n_err} scored, {n_fail} failed composition/geometry constraints, {n_err} errored.")
-        if n_err:
+            _run_pool(cfg, range(args.num_gen), nproc, handle)
+
+        print(f"\nScreening done: {n_total - state['fail'] - state['err']} scored, "
+              f"{state['fail']} failed composition/geometry constraints, {state['err']} errored.")
+        if state["err"]:
             print(f"First error tracebacks in {errors_path}")
     except KeyboardInterrupt:
-        print(f"\nInterrupted after {n_done}/{args.num_gen} candidates; writing best-so-far structures.", flush=True)
+        print(f"\nInterrupted after {state['done']}/{n_total} candidates; writing best-so-far structures.", flush=True)
     finally:
         print(f"All scores written to {scores_path}. Top {len(best)} structures:")
         for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
