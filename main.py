@@ -10,7 +10,7 @@ import numpy as np
 import scoring
 from cli import CLIParser
 from io_utils import StructureIO, VasprunParser
-from screening import dyn_max_2theta, prepare_v2, run_screen
+from screening import dyn_max_2theta, prepare_v2, run_regen, run_screen
 from structure_ops import StructureOps, StructureAnalyzer
 from pymatgen.analysis.diffraction.xrd import XRDCalculator
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
@@ -262,7 +262,10 @@ def main():
             print(f"Saved comparison plot to {plot_path}")
 
     elif args.mode == "screen":
-        run_screen(args)
+        if args.regen_seed is not None:
+            run_regen(args)
+        else:
+            run_screen(args)
 
 if __name__ == "__main__":
     main()
