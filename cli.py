@@ -124,6 +124,12 @@ class CLIParser:
         self.parser.add_argument("--regen_seed", type=int, default=None,
                                  help="Screen: regenerate the structure for one ledger seed and exit (same input/flags as the campaign).")
 
+        self.parser.add_argument("--keep_per_comp", action="store_true",
+                                 help="Screen: keep --num_keep best structures PER composition instead of one global list.")
+
+        self.parser.add_argument("--no_dedup", action="store_true",
+                                 help="Screen: skip StructureMatcher dedup of the final top-K (dedup is on by default).")
+
 
     def parse_args(self):
         return self.parser.parse_args()

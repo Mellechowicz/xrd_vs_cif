@@ -427,27 +427,56 @@ def _read_ledger(path):
     return done, ok_rows, stamp
 
 
-def _write_topk(best, out_d, output, lbl_a, lbl_b, cfg=None, announce=True):
-    """Atomically write the ranked POSCARs; regenerate resume-restored entries
-    (POSCAR None) from their seed when cfg is given."""
-    if not best:
+def _write_topk(heaps, out_d, output, lbl_a, lbl_b, num_keep, cfg=None,
+                announce=True, dedup=False):
+    """Atomically write the ranked POSCARs, per composition group.
+
+    Regenerates resume-restored entries (POSCAR None) from their seed when cfg
+    is given. With dedup, symmetry-equivalent decorations are collapsed with
+    StructureMatcher and only the best-scoring representative of each class is
+    emitted — DFT-ing duplicates is the most expensive mistake this pipeline
+    can make. The heaps hold extra depth (see run_screen) so dedup can backfill.
+    """
+    if not any(heaps.values()):
         return
     os.makedirs(out_d, exist_ok=True)
-    for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
-        if poscar is None:
-            if cfg is None:
-                continue  # cheap checkpoint pass; the final write regenerates
-            struct = _generate_candidate(cfg, seed)
-            if struct is None:
-                continue
-            poscar = StructureIO.poscar_str(struct)
-        fp = os.path.join(out_d, f"POSCAR_{output}_rank{rank:02d}.vasp")
-        with open(fp + ".tmp", "w") as f:
-            f.write(poscar)
-        os.replace(fp + ".tmp", fp)
-        if announce:
-            print(f"  rank {rank:02d}: overall={overall:.4f} ({lbl_a}={prof:.4f}, "
-                  f"{lbl_b}={peak:.4f}) seed={seed} {formula} -> {fp}")
+    matcher = None
+    if dedup:
+        from pymatgen.analysis.structure_matcher import StructureMatcher
+        matcher = StructureMatcher()
+
+    for key in sorted(heaps, key=lambda k: -max(heaps[k])[0] if heaps[k] else 0.0):
+        if announce and key:
+            print(f"  --- {key} ---")
+        kept, n_dup, rank = [], 0, 0
+        for overall, seed, prof, peak, formula, poscar in sorted(heaps[key], reverse=True):
+            if rank >= num_keep:
+                break
+            if poscar is None:
+                if cfg is None:
+                    continue  # cheap checkpoint pass; the final write regenerates
+                struct = _generate_candidate(cfg, seed)
+                if struct is None:
+                    continue
+                poscar = StructureIO.poscar_str(struct)
+            if matcher is not None:
+                from pymatgen.core import Structure
+                struct = Structure.from_str(poscar, fmt="poscar")
+                if any(matcher.fit(struct, prev) for prev in kept):
+                    n_dup += 1
+                    continue
+                kept.append(struct)
+            rank += 1
+            tag = f"_{key.replace(' ', '')}" if key else ""
+            fp = os.path.join(out_d, f"POSCAR_{output}{tag}_rank{rank:02d}.vasp")
+            with open(fp + ".tmp", "w") as f:
+                f.write(poscar)
+            os.replace(fp + ".tmp", fp)
+            if announce:
+                print(f"  rank {rank:02d}: overall={overall:.4f} ({lbl_a}={prof:.4f}, "
+                      f"{lbl_b}={peak:.4f}) seed={seed} {formula} -> {fp}")
+        if announce and n_dup:
+            print(f"  ({n_dup} symmetry-equivalent duplicate(s) skipped)")
 
 
 def run_screen(args):
@@ -480,7 +509,17 @@ def run_screen(args):
     lbl_a, lbl_b = ("s_prof", "s_peak") if args.score == "v2" else ("profile_cos", "peak_score")
     stamp = _config_stamp(args)
 
-    best = []
+    heaps = {}
+    # dedup backfills from below the cut, so the heaps hold 3x depth internally
+    heap_depth = args.num_keep if args.no_dedup else 3 * args.num_keep
+    group_of = (lambda formula: formula) if args.keep_per_comp else (lambda formula: "")
+
+    def push(row):
+        heap = heaps.setdefault(group_of(row[4]), [])
+        heapq.heappush(heap, row)
+        if len(heap) > heap_depth:
+            heapq.heappop(heap)
+
     all_seeds = range(args.seed_offset, args.seed_offset + args.num_gen)
     seeds = list(all_seeds)
     resuming = args.resume and os.path.exists(scores_path)
@@ -490,9 +529,7 @@ def run_screen(args):
             print("WARNING: resuming with a different configuration than the ledger "
                   "records; old and new scores may not be comparable.")
         for row in ok_rows:
-            heapq.heappush(best, row + (None,))
-            if len(best) > args.num_keep:
-                heapq.heappop(best)
+            push(row + (None,))
         seeds = [s for s in all_seeds if s not in done_seeds]
         print(f"Resuming: {len(all_seeds) - len(seeds)} of {args.num_gen} seeds already "
               f"in the ledger; {len(seeds)} to go.")
@@ -535,21 +572,19 @@ def run_screen(args):
                             ef.write(f"--- seed {seed}: {res[2]}\n{res[3]}\n")
                 else:
                     _, seed, overall, prof, peak, formula, poscar = res
-                    heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
-                    if len(best) > args.num_keep:
-                        heapq.heappop(best)
+                    push((overall, seed, prof, peak, formula, poscar))
                     score_log.write(f"{seed:6d}  ok    {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
                 if state["done"] % 500 == 0 or state["done"] == n_total:
                     score_log.flush()
                     os.fsync(score_log.fileno())
                     rate = state["done"] / (time.time() - t0)
                     eta_min = (n_total - state["done"]) / rate / 60.0
-                    top = max(best)[0] if best else float("nan")
+                    top = max((max(h)[0] for h in heaps.values() if h), default=float("nan"))
                     print(f"[{state['done']}/{n_total}] best={top:.4f} failed={state['fail']} "
                           f"errors={state['err']} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
                 if state["done"] % 1000 == 0:
-                    _write_topk(best, os.path.join(out_d, "checkpoint"), args.output,
-                                lbl_a, lbl_b, announce=False)
+                    _write_topk(heaps, os.path.join(out_d, "checkpoint"), args.output,
+                                lbl_a, lbl_b, args.num_keep, announce=False)
 
             if seeds:
                 _run_pool(cfg, seeds, nproc, handle, watchdog=watchdog)
@@ -564,5 +599,8 @@ def run_screen(args):
     finally:
         if watchdog is not None:
             watchdog.halt()
-        print(f"All scores written to {scores_path}. Top {len(best)} structures:")
-        _write_topk(best, out_d, args.output, lbl_a, lbl_b, cfg=cfg, announce=True)
+        n_groups = len([k for k in heaps if heaps[k]])
+        print(f"All scores written to {scores_path}. "
+              f"Top structures ({n_groups} composition group(s)):")
+        _write_topk(heaps, out_d, args.output, lbl_a, lbl_b, args.num_keep,
+                    cfg=cfg, announce=True, dedup=not args.no_dedup)
