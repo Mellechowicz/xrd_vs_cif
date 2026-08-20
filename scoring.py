@@ -6,7 +6,9 @@ relative lattice error produces a constant relative shift instead of the
 tan(theta)-growing 2-theta shift a fixed angular window cannot represent.
 """
 import numpy as np
+from scipy.ndimage import gaussian_filter1d, percentile_filter
 from scipy.optimize import linear_sum_assignment
+from scipy.signal import find_peaks
 
 CU_KA1 = 1.540598
 CU_KA2 = 1.544426
@@ -222,3 +224,46 @@ def fit_caglioti(grid_twotheta, net_counts, peak_twotheta, top_n=10,
     if not np.all(np.isfinite([u, v, w])) or np.any(check <= 0):
         return DEFAULT_UVW, 0
     return (float(u), float(v), float(w)), len(tans)
+
+
+def load_reference(path, tt_max=None):
+    """Load a two-column (2-theta, counts) reference, sorted, optionally truncated."""
+    data = np.loadtxt(path)
+    data = data[np.argsort(data[:, 0])]
+    if tt_max is not None:
+        data = data[data[:, 0] <= tt_max]
+    return data[:, 0], data[:, 1]
+
+
+def rolling_background(counts, step_deg, window_deg=2.0, percentile=10, smooth_deg=0.3):
+    """Angle-dependent background estimate: rolling low percentile, then smoothed.
+
+    The measured CuSiSe background is not a constant: it decays fast below 20 deg,
+    humps mid-range and rises again near 100 deg, so a global scalar percentile
+    leaves a structured pedestal behind.
+    """
+    size = max(3, int(round(window_deg / step_deg)))
+    if size % 2 == 0:
+        size += 1
+    bg = percentile_filter(np.asarray(counts, dtype=float), percentile, size=size,
+                           mode="nearest")
+    return gaussian_filter1d(bg, max(1.0, smooth_deg / step_deg))
+
+
+def extract_exp_sticks(twotheta, net_counts, min_dist_deg=0.10, prominence_frac=0.02,
+                       height_frac=0.01):
+    """Peak positions and heights from a background-subtracted experimental scan.
+
+    Thresholds are physical: separation in degrees (converted using the actual
+    grid step, unlike find_peaks' sample-count semantics) and prominence/height
+    as fractions of the strongest net peak.
+    """
+    tt = np.asarray(twotheta, dtype=float)
+    net = np.asarray(net_counts, dtype=float)
+    top = net.max()
+    if top <= 0 or len(tt) < 3:
+        return np.array([]), np.array([])
+    step = float(np.median(np.diff(tt)))
+    idx, _ = find_peaks(net, height=height_frac * top, prominence=prominence_frac * top,
+                        distance=max(1, int(round(min_dist_deg / step))))
+    return tt[idx], net[idx]
