@@ -259,6 +259,7 @@ def prepare_v2(args, max_2theta):
     # INTEGRATED intensities; height * width is the area up to a constant, so
     # weight by the instrumental sigma or high-angle lines are underweighted
     # by the FWHM growth (measured 1.66x across 15-95 deg on CuSiSe)
+    peaks_height = peaks_int
     peaks_int = peaks_int * scoring.caglioti_sigma(peaks_tt, *uvw)
 
     ka2 = not args.no_ka2
@@ -269,6 +270,7 @@ def prepare_v2(args, max_2theta):
         "ka2": ka2,
         "window": (float(tt[0]), float(tt[-1])),
         "exp_peaks_tt": peaks_tt, "exp_peaks_int": peaks_int,
+        "exp_peaks_height": peaks_height,  # display units, for plots only
         "grid_tt": tt[::dec], "net": net[::dec], "raw": raw[::dec],
         "uvw": uvw, "n_fit": n_fit, "merge_below": args.peak_min_dist,
         "pos_tol": args.pos_tol, "pos_tol_inst": args.pos_tol_inst,

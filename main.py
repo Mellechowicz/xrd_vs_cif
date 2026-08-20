@@ -223,7 +223,7 @@ def main():
                 ref_spec = XRDSpectrum(v2["grid_tt"], v2["net"], label="Reference/Experiment")
                 sim_spec = XRDSpectrum(v2["grid_tt"], calc_prof, label="Calculated")
                 ref_spec.peaks_2theta = v2["exp_peaks_tt"]
-                ref_spec.peaks_intensity = v2["exp_peaks_int"] * (100.0 / max(v2["net"].max(), 1e-9))
+                ref_spec.peaks_intensity = v2["exp_peaks_height"] * (100.0 / max(v2["net"].max(), 1e-9))
                 sim_spec.peaks_2theta = tt_sticks
                 sim_spec.peaks_intensity = np.interp(tt_sticks, v2["grid_tt"],
                                                      calc_prof * (100.0 / max(calc_prof.max(), 1e-9)))
