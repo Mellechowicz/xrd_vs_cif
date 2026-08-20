@@ -8,6 +8,7 @@ for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUME
 
 import heapq
 import random
+import signal
 import time
 from multiprocessing import Pool, cpu_count
 import numpy as np
@@ -313,39 +314,49 @@ def main():
         print(f"Wavelength: {args.wavelength} A | max 2-theta: {max_2theta:.2f} deg | target: {target} | workers: {nproc}")
 
         errors_path = os.path.join(out_d, f"{args.output}_screen.errors")
-        best, n_fail, n_err, t0 = [], 0, 0, time.time()
-        with open(scores_path, "w") as score_log, \
-             Pool(nproc, initializer=_screen_init, initargs=(cfg,), maxtasksperchild=500) as pool:
-            score_log.write("# seed  overall  profile_cos  peak_score  formula\n")
-            for n_done, res in enumerate(pool.imap_unordered(_screen_worker, range(args.num_gen), chunksize=4), 1):
-                if res[0] == "fail":
-                    n_fail += 1
-                elif res[0] == "err":
-                    n_err += 1
-                    if n_err <= 5:
-                        with open(errors_path, "a") as ef:
-                            ef.write(f"--- seed {res[1]}: {res[2]}\n{res[3]}\n")
-                else:
-                    _, seed, overall, prof, peak, formula, poscar = res
-                    heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
-                    if len(best) > args.num_keep:
-                        heapq.heappop(best)
-                    score_log.write(f"{seed:6d}  {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
-                if n_done % 500 == 0 or n_done == args.num_gen:
-                    rate = n_done / (time.time() - t0)
-                    eta_min = (args.num_gen - n_done) / rate / 60.0
-                    top = max(best)[0] if best else float('nan')
-                    print(f"[{n_done}/{args.num_gen}] best={top:.4f} failed={n_fail} errors={n_err} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+        best, n_fail, n_err, n_done, t0 = [], 0, 0, 0, time.time()
 
-        print(f"\nScreening done: {args.num_gen - n_fail - n_err} scored, {n_fail} failed composition/geometry constraints, {n_err} errored.")
-        if n_err:
-            print(f"First error tracebacks in {errors_path}")
-        print(f"All scores written to {scores_path}. Top {len(best)} structures:")
-        for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
-            fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")
-            with open(fp, "w") as f:
-                f.write(poscar)
-            print(f"  rank {rank:02d}: overall={overall:.4f} (profile={prof:.4f}, peaks={peak:.4f}) seed={seed} {formula} -> {fp}")
+        def _sigterm(_sig, _frame):  # cluster/timeout kills take the same graceful path as Ctrl-C
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, _sigterm)
+
+        try:
+            with open(scores_path, "w") as score_log, \
+                 Pool(nproc, initializer=_screen_init, initargs=(cfg,), maxtasksperchild=500) as pool:
+                score_log.write("# seed  overall  profile_cos  peak_score  formula\n")
+                for n_done, res in enumerate(pool.imap_unordered(_screen_worker, range(args.num_gen), chunksize=4), 1):
+                    if res[0] == "fail":
+                        n_fail += 1
+                    elif res[0] == "err":
+                        n_err += 1
+                        if n_err <= 5:
+                            with open(errors_path, "a") as ef:
+                                ef.write(f"--- seed {res[1]}: {res[2]}\n{res[3]}\n")
+                    else:
+                        _, seed, overall, prof, peak, formula, poscar = res
+                        heapq.heappush(best, (overall, seed, prof, peak, formula, poscar))
+                        if len(best) > args.num_keep:
+                            heapq.heappop(best)
+                        score_log.write(f"{seed:6d}  {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
+                    if n_done % 500 == 0 or n_done == args.num_gen:
+                        score_log.flush()
+                        rate = n_done / (time.time() - t0)
+                        eta_min = (args.num_gen - n_done) / rate / 60.0
+                        top = max(best)[0] if best else float('nan')
+                        print(f"[{n_done}/{args.num_gen}] best={top:.4f} failed={n_fail} errors={n_err} rate={rate:.1f}/s ETA={eta_min:.1f} min", flush=True)
+
+            print(f"\nScreening done: {args.num_gen - n_fail - n_err} scored, {n_fail} failed composition/geometry constraints, {n_err} errored.")
+            if n_err:
+                print(f"First error tracebacks in {errors_path}")
+        except KeyboardInterrupt:
+            print(f"\nInterrupted after {n_done}/{args.num_gen} candidates; writing best-so-far structures.", flush=True)
+        finally:
+            print(f"All scores written to {scores_path}. Top {len(best)} structures:")
+            for rank, (overall, seed, prof, peak, formula, poscar) in enumerate(sorted(best, reverse=True), 1):
+                fp = os.path.join(out_d, f"POSCAR_{args.output}_rank{rank:02d}.vasp")
+                with open(fp, "w") as f:
+                    f.write(poscar)
+                print(f"  rank {rank:02d}: overall={overall:.4f} (profile={prof:.4f}, peaks={peak:.4f}) seed={seed} {formula} -> {fp}")
 
 if __name__ == "__main__":
     main()
