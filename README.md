@@ -105,6 +105,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 | `--target_comp` | none | Target composition of the generated **cell**, not the reduced formula — for a Z=4 cell, ask for the full cell content. | `--target_comp "Cu32 Si4 S12 Se12"` |
 | `--comp_dev` | `0.0` | Allowed per-element deviation from `--target_comp`, in atoms. The default demands an exact hit, which random occupancy draws rarely achieve — `0.5` is the practical choice. | `--comp_dev 0.5` |
 | `--max_thresh` | `2.0` | Å. A placed atom must have at least one neighbor within this distance (a connectivity cutoff, **not** a minimum distance — the minimum is `0.5*(r_i+r_j)` from atomic radii). | `--max_thresh 2.0` |
+| `--min_dist` | none | Minimum allowed distance for one element pair, overriding the atomic-radius floor where stricter; enforced during placement AND verified on the finished cell. Repeatable. | `--min_dist Cu-Cu 1.85` |
 
 ### XRD geometry (all XRD modes)
 
@@ -183,6 +184,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 | `--max_2theta` beyond the reference range | v2 clips to the measured window (harmless). Legacy zero-fills the gap and penalizes candidates with peaks there. | Let the dynamic default and the reference range negotiate. |
 | `--w_pos + --w_prof ≠ 1` | Scores leave [0, 1]. Ranking within a run is unaffected, but scores stop being comparable across runs. | Keep the weights summing to 1. |
 | `--fwhm_uvw` + `--no_fit_fwhm` | `--fwhm_uvw` wins; `--no_fit_fwhm` is redundant. | Pass one or the other. |
+| `--min_dist` + ambitious `--target_comp` | The distance rule caps how many atoms of the constrained element fit in the cell; a target above that geometric ceiling makes every candidate `fail` after max attempts. | Probe first: generate a few cells with the rule and no target, and check the achieved counts. |
 | `--seed_offset` overlapping an earlier campaign, without `--resume` | The same seeds are regenerated and rescored into a separate ledger — duplicated work, and duplicated structures if you pool the outputs. | Extend campaigns with disjoint ranges, or use `--resume` on the original ledger. |
 
 ## Tests

@@ -63,15 +63,53 @@ def _screen_init(cfg):
         _SCR["analyzer"] = XRDAnalyzer(wavelength=cfg["wavelength"])
 
 
+def parse_min_dist(pairs):
+    """CLI pairs [["Cu-Cu", "1.85"], ...] -> {("Cu", "Cu"): 1.85, ...}."""
+    if not pairs:
+        return None
+    rules = {}
+    for pair, dist in pairs:
+        a, _, b = pair.partition("-")
+        if not b:
+            raise ValueError(f"--min_dist pair must look like El1-El2, got {pair!r}")
+        rules[tuple(sorted((a.strip(), b.strip())))] = float(dist)
+    return rules
+
+
+def _violates_min_dist(struct, min_pair_dist):
+    """Post-generation check of the finished cell against every pair rule.
+
+    The placement check already steers around violations; this is the
+    belt-and-braces guarantee on what actually gets emitted and scored.
+    """
+    dmat = struct.distance_matrix
+    symbols = [site.specie.symbol for site in struct]
+    for (el_a, el_b), rule in min_pair_dist.items():
+        idx_a = [i for i, s in enumerate(symbols) if s == el_a]
+        idx_b = [i for i, s in enumerate(symbols) if s == el_b]
+        if not idx_a or not idx_b:
+            continue
+        sub = dmat[np.ix_(idx_a, idx_b)]
+        if el_a == el_b:
+            sub = sub + np.eye(len(idx_a)) * 1e6  # a site is not its own contact
+        if sub.min() < rule:
+            return True
+    return False
+
+
 def _generate_candidate(cfg, seed):
     """Seed-deterministic candidate generation; None if constraints never met."""
     random.seed(seed)
     target = cfg["target"]
+    rules = cfg.get("min_pair_dist")
     for _ in range(cfg["max_attempts"]):
         target_dict = target.as_dict() if target else None
         cand = StructureOps.resolve_occupancies(cfg["base"], target_comp=target_dict,
-                                                max_thresh=cfg["max_thresh"])
+                                                max_thresh=cfg["max_thresh"],
+                                                min_pair_dist=rules)
         if len(cand) == 0:  # every site drawn vacant; get_pattern would raise
+            continue
+        if rules and _violates_min_dist(cand, rules):
             continue
         if not target or all(abs(cand.composition.get(el, 0) - target.get(el, 0)) <= cfg["comp_dev"]
                              for el in set(target).union(cand.composition)):
@@ -464,7 +502,8 @@ def _build_cfg(args):
 
     cfg = {"base": base_struct, "target": target, "comp_dev": args.comp_dev, "max_thresh": args.max_thresh,
            "wavelength": args.wavelength, "max_2theta": max_2theta, "step": args.step_size, "sigma": args.sigma,
-           "max_attempts": 200, "score": args.score, "task_timeout": args.task_timeout}
+           "max_attempts": 200, "score": args.score, "task_timeout": args.task_timeout,
+           "min_pair_dist": parse_min_dist(args.min_dist)}
 
     if args.score == "v2":
         v2 = prepare_v2(args, max_2theta)
@@ -522,7 +561,7 @@ def run_regen(args):
 
 def _config_stamp(args):
     import json
-    keys = ["score", "wavelength", "max_2theta", "target_comp", "comp_dev", "max_thresh",
+    keys = ["score", "wavelength", "max_2theta", "target_comp", "comp_dev", "max_thresh", "min_dist",
             "sigma", "step_size", "pos_tol", "pos_tol_inst", "w_pos", "w_prof", "bg_cheb",
             "no_ka2", "no_fit_fwhm", "fwhm_uvw", "no_opt_scale", "peak_min_dist",
             "peak_prominence", "peak_height", "rwp_decimate", "seed_offset"]
