@@ -6,8 +6,14 @@ from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
 class StructureOps:
     @staticmethod
-    def resolve_occupancies(structure: Structure, target_comp: dict = None, max_thresh: float = 2.0) -> Structure:
-        """Resolves partial occupancies while respecting a dynamic budget based on target composition and distance constraints."""
+    def resolve_occupancies(structure: Structure, target_comp: dict = None, max_thresh: float = 2.0,
+                            min_pair_dist: dict = None) -> Structure:
+        """Resolves partial occupancies while respecting a dynamic budget based on target composition and distance constraints.
+
+        min_pair_dist maps an element pair (sorted symbol tuple, e.g.
+        ("Cu", "Cu")) to a minimum separation in Angstroms that overrides the
+        default 0.5*(r_i+r_j) floor whenever it is stricter.
+        """
         new_struct = structure.copy()
         sites_to_remove = []
 
@@ -60,12 +66,14 @@ class StructureOps:
                 if chosen_el == "VACANCY":
                     valid_placement = True
                 else:
-                    if StructureOps._is_placement_valid(site.coords, chosen_el, new_struct, max_thresh, ignore_indices):
+                    if StructureOps._is_placement_valid(site.coords, chosen_el, new_struct, max_thresh,
+                                                        ignore_indices, min_pair_dist):
                         valid_placement = True
                 retries += 1
 
             if not valid_placement:
-                print(f"{chosen_el} placement at site {i} failed after {max_retries} attempts.")
+                # normal fallback under tight geometry (e.g. --min_dist rules):
+                # the site goes vacant; candidate-level accounting covers failures
                 chosen_el = "VACANCY"
 
             if chosen_el == "VACANCY":
@@ -101,7 +109,8 @@ class StructureOps:
         return new_struct
 
     @staticmethod
-    def _is_placement_valid(coords, species, current_struct, max_thresh, ignore_indices=None):
+    def _is_placement_valid(coords, species, current_struct, max_thresh, ignore_indices=None,
+                            min_pair_dist=None):
         """Validates placement against variable cutoff and max distance bounds."""
         if ignore_indices is None:
             ignore_indices = set()
@@ -110,10 +119,15 @@ class StructureOps:
             return True # First atom is always valid
 
         r_i = Element(species).atomic_radius or 1.0
-        neighbors = current_struct.get_sites_in_sphere(coords, max_thresh)
+        # the search sphere must reach at least as far as the strictest pair rule,
+        # or violations beyond max_thresh would go unseen
+        search_radius = max_thresh
+        if min_pair_dist:
+            search_radius = max(search_radius, max(min_pair_dist.values()))
+        neighbors = current_struct.get_sites_in_sphere(coords, search_radius)
 
         # Upper bound constraint: Ensures output distance is not larger than provided threshold
-        if not neighbors:
+        if not any(n.nn_distance <= max_thresh for n in neighbors):
             return False
 
         # Lower bound constraint: Ensures variable minimum distance (using 0.7 scaling factor)
@@ -123,7 +137,13 @@ class StructureOps:
             if n.index in ignore_indices: # Ignore sites that are unresolved or removed, they don't block valid placements
                 continue
             r_j = max([(el.atomic_radius or 1.0) for el in n.species.elements], default=1.0)
-            if n.nn_distance < 0.5 * (r_i + r_j):
+            floor = 0.5 * (r_i + r_j)
+            if min_pair_dist:
+                for el in n.species.elements:
+                    rule = min_pair_dist.get(tuple(sorted((species, el.symbol))))
+                    if rule is not None:
+                        floor = max(floor, rule)
+            if n.nn_distance < floor:
                 return False
         return True
 

@@ -10,7 +10,7 @@ import numpy as np
 import scoring
 from cli import CLIParser
 from io_utils import StructureIO, VasprunParser
-from screening import dyn_max_2theta, prepare_v2, resolve_instrument, run_regen, run_screen
+from screening import dyn_max_2theta, parse_min_dist, prepare_v2, resolve_instrument, run_regen, run_screen
 from structure_ops import StructureOps, StructureAnalyzer
 from pymatgen.analysis.diffraction.xrd import XRDCalculator
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
@@ -38,7 +38,8 @@ def main():
             while True:
                 # Pass the target as a dictionary so the dynamic probabilities can use it
                 target_dict = target.as_dict() if target else None
-                ordered_struct = StructureOps.resolve_occupancies(base_struct, target_comp=target_dict, max_thresh=args.max_thresh)
+                ordered_struct = StructureOps.resolve_occupancies(base_struct, target_comp=target_dict, max_thresh=args.max_thresh,
+                                                                   min_pair_dist=parse_min_dist(args.min_dist))
 
                 # The check remains exactly the same
                 if not target or all(abs(ordered_struct.composition.get(el, 0) - target.get(el, 0)) <= args.comp_dev for el in set(target).union(ordered_struct.composition)):
