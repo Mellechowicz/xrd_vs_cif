@@ -90,6 +90,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 
 | Flag | Default | Description | Example |
 |------|---------|-------------|---------|
+| `--config` | none | TOML file supplying any long option as a key (`mode = "screen"`, `num_gen = 30000`, `reference = ["a.xy", "b.xy"]`, `min_dist = [["Cu-Cu", 1.85]]`). Values act as defaults: anything also typed on the command line wins. Unknown keys and invalid choices are rejected up front. The ledger stamps the *resolved* values, so `--resume` compatibility does not depend on how they were supplied. | `--config screen.toml` |
 | `--mode` | required | Operating mode: `randomize`, `parse`, `plot`, `report`, `xrd_stat`, `xrd_compare`, `screen`. | `--mode screen` |
 | `--input` | required | One or more input files; the kind depends on the mode: CIF for `randomize`/`screen`, POSCAR for `report`/`xrd_stat`/`xrd_compare`, `vasprun.xml` for `parse`/`plot`. | `--input Cu8SiS3Se3_refined.cif` |
 | `--output` | `output` | Prefix stamped into every generated file name (ledger, POSCARs, plots). | `--output cu8` |

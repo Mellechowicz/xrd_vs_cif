@@ -4,6 +4,9 @@ class CLIParser:
     def __init__(self):
         self.parser = argparse.ArgumentParser(description="Pymatgen Crystal & VASP Toolkit")
 
+        self.parser.add_argument("--config", type=str, default=None,
+                                 help="TOML file with any of the long options as keys (e.g. mode = \"screen\", num_gen = 30000). Flags given on the command line override the file.")
+
         self.parser.add_argument("--mode", type=str, choices=["randomize", "parse", "plot", "report", "xrd_stat", "xrd_compare", "screen"], required=True,
                                  help="Mode of operation: randomize (CIF), parse (VASP), plot (VASP), report (POSCAR), xrd (POSCAR), sort (POSCAR), compare_xrd.")
 
@@ -134,6 +137,39 @@ class CLIParser:
                                  help="Screen: skip StructureMatcher dedup of the final top-K (dedup is on by default).")
 
 
-    def parse_args(self):
-        return self.parser.parse_args()
+    def parse_args(self, argv=None):
+        # A config file only supplies DEFAULTS: the values are installed with
+        # set_defaults before the real parse, so anything typed on the command
+        # line wins without any merge logic of its own.
+        pre = argparse.ArgumentParser(add_help=False)
+        pre.add_argument("--config", type=str, default=None)
+        known, _ = pre.parse_known_args(argv)
+        if known.config:
+            self._apply_config(known.config)
+        args = self.parser.parse_args(argv)
+        # nargs='+' options read from TOML as bare strings would be indexed
+        # character by character downstream
+        for dest in ("input", "reference"):
+            if isinstance(getattr(args, dest, None), str):
+                setattr(args, dest, [getattr(args, dest)])
+        return args
+
+    def _apply_config(self, path):
+        import tomllib
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        values = {k.replace("-", "_"): v for k, v in data.items()}
+
+        by_dest = {a.dest: a for a in self.parser._actions}
+        unknown = sorted(set(values) - set(by_dest))
+        if unknown:
+            self.parser.error(f"unknown option(s) in {path}: {', '.join(unknown)}")
+        for dest, value in values.items():
+            action = by_dest[dest]
+            # set_defaults bypasses argparse's own validation, so re-check the
+            # constrained options here (a typo'd mode must not survive to runtime)
+            if action.choices is not None and value not in action.choices:
+                self.parser.error(f"{path}: {dest} = {value!r} not in {sorted(action.choices)}")
+            action.required = False
+        self.parser.set_defaults(**values)
 
