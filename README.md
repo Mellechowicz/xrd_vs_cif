@@ -35,7 +35,7 @@ cd <repository_directory>
 pip install .
 ```
 
-Dependencies: `pymatgen`, `numpy`, `scipy`, `matplotlib` (optional: `threadpoolctl`).
+Packaging is declared in `pyproject.toml`; dependencies (`pymatgen`, `numpy`, `scipy`, `matplotlib`) install automatically. `pip install ".[perf]"` adds `threadpoolctl` for reliable in-worker BLAS thread pinning.
 
 ## Usage
 
