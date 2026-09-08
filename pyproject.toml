@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xrd-comparator"
+version = "1.1.0"
+description = "Screen random ordered structures from partially occupied CIFs against experimental powder XRD"
+readme = "README.md"
+# max_tasks_per_child on ProcessPoolExecutor and tomllib need 3.11
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Andrzej Kadzielawa" }]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "matplotlib>=3.7",
+    "pymatgen>=2023.5.10",
+]
+
+[project.optional-dependencies]
+# reliable in-worker BLAS thread pinning (env vars alone can miss under fork)
+perf = ["threadpoolctl>=3.1"]
+
+[project.scripts]
+xrd_comparator = "main:main"
+
+[tool.setuptools]
+py-modules = [
+    "main",
+    "cli",
+    "io_utils",
+    "scoring",
+    "screening",
+    "structure_ops",
+    "visualization",
+    "xrd",
+]
