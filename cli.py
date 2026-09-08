@@ -25,8 +25,8 @@ class CLIParser:
         self.parser.add_argument("--wavelength", type=float, default=None,
                                  help="X-ray wavelength in Angstroms (default: Cu K-alpha 1.54059). A value outside the Cu band (1.50-1.60) automatically disables Ka2 synthesis and rescales the angular preprocessing defaults.")
 
-        self.parser.add_argument("--reference", type=str, default=None,
-                                 help="Reference text/csv file (2Theta, Intensity) for compare_xrd mode.")
+        self.parser.add_argument("--reference", type=str, nargs='+', default=None,
+                                 help="Reference text/csv file(s) (2Theta, Intensity). screen mode (v2) accepts several: each candidate is scored against all and ranked by its best match; xrd_compare uses the first.")
 
         self.parser.add_argument("--opt_vol", action="store_true",
                                  help="Enable volume optimization to match experimental data during compare_xrd.")

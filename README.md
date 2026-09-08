@@ -112,7 +112,7 @@ xrd_comparator --mode plot --input vasprun.xml --output my_material
 | Flag | Default | Description | Example |
 |------|---------|-------------|---------|
 | `--wavelength` | `1.54059` | X-ray wavelength in Å. A value **outside the Cu band (1.50–1.60 Å)** automatically disables Kα₂ synthesis (so this wavelength is what actually gets simulated) and rescales the angular preprocessing defaults by λ/λ<sub>Kα₁</sub>, with a startup notice. Inside the band, Cu behavior applies: simulation runs at Kα₁ and this flag sets the 2θ window. | `--wavelength 0.1652` |
-| `--reference` | none | Two-column text file (2θ, counts). Required by `screen` and `xrd_compare` — and by `--regen_seed` (see interactions). | `--reference Cu8SiS3Se3_long.xy` |
+| `--reference` | none | Two-column text file(s) (2θ, counts). Required by `screen` and `xrd_compare` — and by `--regen_seed` (see interactions). `screen` with `--score v2` accepts several files: every candidate is scored against each and ranked by its **best** match; the ledger gains `ref` (winning file) and `per_ref_overall` (comma-joined per-reference scores) columns, and lattice-scale refinement uses the *first* file, so list the trusted pattern first. `xrd_compare` and legacy scoring use only the first. | `--reference Cu8SiS3Se3_long.xy` or `--reference phaseA.xy phaseB.xy` |
 | `--max_2theta` | dynamic | Upper 2θ limit. Unset: derived from `--wavelength` at d_min = 1 Å (≈100.9° for Cu). v2 additionally clips to the measured reference range. | `--max_2theta 90` |
 
 ### Scoring — v2 engine (default; `screen`, `xrd_compare`)

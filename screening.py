@@ -56,7 +56,8 @@ def _screen_init(cfg):
     if cfg.get("score") == "v2":
         _SCR["scorer"] = scoring.PeakScorer(wavelength=cfg["lam"], pos_tol_rel=cfg["pos_tol"],
                                             pos_tol_inst_deg=cfg["pos_tol_inst"])
-        _SCR["exp_prep"] = _SCR["scorer"].prepare_exp(cfg["exp_peaks_tt"], cfg["exp_peaks_int"])
+        _SCR["ref_preps"] = [_SCR["scorer"].prepare_exp(r["exp_peaks_tt"], r["exp_peaks_int"])
+                             for r in cfg["refs"]]
         _SCR["profiler"] = scoring.ProfileScorer(n_cheb=cfg["bg_cheb"])
         _SCR["calc"] = XRDCalculator(wavelength=cfg["lam"])
     else:
@@ -146,18 +147,30 @@ def _screen_task(seed):
             return ("fail", seed)
 
         if cfg.get("score") == "v2":
+            # one diffraction calculation over the union of all reference
+            # windows; each reference then sees its own angular slice
             tt_sticks, int_sticks = scoring.theoretical_sticks(
-                struct, cfg["calc"], cfg["window"], ka2=cfg["ka2"])
-            # merged sticks mirror what the exp peak extraction can resolve, but
-            # ONLY for matching: the smeared profile represents the doublet exactly
-            m_tt, m_int = scoring.merge_sticks(tt_sticks, int_sticks, cfg["merge_below"])
-            s_peak = cfg["scorer"].score_prepared(
-                cfg["exp_prep"], scoring.q_of_twotheta(m_tt, cfg["lam"]), m_int)
-            calc_prof = scoring.synth_profile(tt_sticks, int_sticks, cfg["grid_tt"], uvw=cfg["uvw"])
-            s_prof = cfg["profiler"].score(cfg["net"], cfg["raw"], calc_prof)
-            overall = cfg["w_pos"] * s_peak + cfg["w_prof"] * s_prof
-            return ("ok", seed, overall, s_prof, s_peak,
-                    struct.composition.formula, StructureIO.poscar_str(struct))
+                struct, cfg["calc"], cfg["union_window"], ka2=cfg["ka2"])
+            best, per_ref = None, []
+            for idx, (ref, prep) in enumerate(zip(cfg["refs"], cfg["ref_preps"])):
+                lo, hi = ref["window"]
+                mask = (tt_sticks >= lo) & (tt_sticks <= hi)
+                # merged sticks mirror what the exp peak extraction can resolve, but
+                # ONLY for matching: the smeared profile represents the doublet exactly
+                m_tt, m_int = scoring.merge_sticks(tt_sticks[mask], int_sticks[mask],
+                                                   ref["merge_below"])
+                s_peak = cfg["scorer"].score_prepared(
+                    prep, scoring.q_of_twotheta(m_tt, cfg["lam"]), m_int)
+                calc_prof = scoring.synth_profile(tt_sticks[mask], int_sticks[mask],
+                                                  ref["grid_tt"], uvw=ref["uvw"])
+                s_prof = cfg["profiler"].score(ref["net"], ref["raw"], calc_prof)
+                overall = cfg["w_pos"] * s_peak + cfg["w_prof"] * s_prof
+                per_ref.append(overall)
+                if best is None or overall > best[0]:
+                    best = (overall, s_prof, s_peak, idx)
+            return ("ok", seed, best[0], best[1], best[2],
+                    struct.composition.formula, StructureIO.poscar_str(struct),
+                    best[3], per_ref)
 
         grid, intensity = cfg["analyzer"].get_smeared_profile(
             struct, two_theta_range=(0, cfg["max_2theta"]), step=cfg["step"], sigma=cfg["sigma"])
@@ -313,14 +326,20 @@ def dyn_max_2theta(args, d_min=1.0):
     return 180.0 if ratio >= 1.0 else np.degrees(np.arcsin(ratio)) * 2.0
 
 
-def prepare_v2(args, max_2theta):
-    """Preprocess the experimental reference once for v2 scoring.
+def _ref_list(reference):
+    """--reference is nargs='+' now, but tolerate a bare string from old callers."""
+    return [reference] if isinstance(reference, str) else list(reference)
+
+
+def prepare_v2(args, max_2theta, reference=None):
+    """Preprocess one experimental reference for v2 scoring.
 
     Returns the config fragment shared by every worker: extracted experimental
     sticks, the (decimated) Rwp grid with net and raw counts, the Caglioti
     U,V,W, and the comparison window restricted to what was actually measured.
     """
-    tt, raw = scoring.load_reference(args.reference, tt_max=max_2theta)
+    path = reference if reference is not None else _ref_list(args.reference)[0]
+    tt, raw = scoring.load_reference(path, tt_max=max_2theta)
     step = float(np.median(np.diff(tt)))
     net = np.clip(raw - scoring.rolling_background(raw, step), 0.0, None)
     peaks_tt, peaks_int = scoring.extract_exp_sticks(
@@ -506,22 +525,34 @@ def _build_cfg(args):
            "min_pair_dist": parse_min_dist(args.min_dist)}
 
     if args.score == "v2":
-        v2 = prepare_v2(args, max_2theta)
-        fit_note = {-1: "user-supplied", 0: "defaults (fit unavailable)"}.get(
-            v2["n_fit"], f"fit from {v2['n_fit']} reference peaks")
-        print(f"v2 scoring | window {v2['window'][0]:.2f}-{v2['window'][1]:.2f} deg | "
-              f"{len(v2['exp_peaks_tt'])} reference peaks | Ka2 {'on' if v2['ka2'] else 'off'} | "
-              f"Caglioti U,V,W = {v2['uvw'][0]:.4f},{v2['uvw'][1]:.4f},{v2['uvw'][2]:.4f} ({fit_note})")
+        refs = []
+        for path in _ref_list(args.reference):
+            v2 = prepare_v2(args, max_2theta, reference=path)
+            v2["name"] = os.path.basename(path).replace(" ", "")
+            refs.append(v2)
+            fit_note = {-1: "user-supplied", 0: "defaults (fit unavailable)"}.get(
+                v2["n_fit"], f"fit from {v2['n_fit']} reference peaks")
+            print(f"v2 scoring | ref {v2['name']} | window {v2['window'][0]:.2f}-{v2['window'][1]:.2f} deg | "
+                  f"{len(v2['exp_peaks_tt'])} reference peaks | Ka2 {'on' if v2['ka2'] else 'off'} | "
+                  f"Caglioti U,V,W = {v2['uvw'][0]:.4f},{v2['uvw'][1]:.4f},{v2['uvw'][2]:.4f} ({fit_note})")
 
-        calc = XRDCalculator(wavelength=v2["lam"])
-        # the same doublet/merge treatment the exp peak list got, so the
-        # diagnostic compares like with like
-        full_tt, full_int = scoring.theoretical_sticks(
-            base_struct, calc, v2["window"], ka2=v2["ka2"], merge_below=v2["merge_below"])
-        m20_val = scoring.m20(v2["exp_peaks_tt"], full_tt, v2["lam"])
-        print(f"M20 indexing diagnostic: {m20_val:.1f} (>10 means the CIF lattice indexes the reference)")
+        calc = XRDCalculator(wavelength=refs[0]["lam"])
+        for v2 in refs:
+            # the same doublet/merge treatment the exp peak list got, so the
+            # diagnostic compares like with like
+            full_tt, full_int = scoring.theoretical_sticks(
+                base_struct, calc, v2["window"], ka2=v2["ka2"], merge_below=v2["merge_below"])
+            m20_val = scoring.m20(v2["exp_peaks_tt"], full_tt, v2["lam"])
+            print(f"M20 indexing diagnostic ({v2['name']}): {m20_val:.1f} "
+                  f"(>10 means the CIF lattice indexes the reference)")
 
         if not args.no_opt_scale:
+            # with several references the lattice scale is refined against the
+            # FIRST one only: all candidates share one cell, so order the
+            # references with the trusted pattern first
+            v2 = refs[0]
+            full_tt, full_int = scoring.theoretical_sticks(
+                base_struct, calc, v2["window"], ka2=v2["ka2"], merge_below=v2["merge_below"])
             scorer = scoring.PeakScorer(wavelength=v2["lam"], pos_tol_rel=v2["pos_tol"],
                                         pos_tol_inst_deg=v2["pos_tol_inst"])
             prep = scorer.prepare_exp(v2["exp_peaks_tt"], v2["exp_peaks_int"])
@@ -530,14 +561,20 @@ def _build_cfg(args):
                 # d -> s*d for every reflection means a -> s*a in real space; all
                 # candidates inherit this cell, so refine once, here, not per worker.
                 base_struct.scale_lattice(base_struct.volume * s_opt ** 3)
-                print(f"Lattice scale refined once against reference: a'/a = {s_opt:.5f} "
+                print(f"Lattice scale refined once against {v2['name']}: a'/a = {s_opt:.5f} "
                       f"(virtual-crystal S_peak {s_score:.4f})")
             else:
                 print("WARNING: no lattice scale in [0.95, 1.05] overlaps the reference "
                       "at all; leaving the cell unscaled. Check wavelength and phase.")
-        cfg.update(v2)
+        cfg["refs"] = refs
+        cfg["union_window"] = (min(r["window"][0] for r in refs),
+                               max(r["window"][1] for r in refs))
+        cfg.update({k: refs[0][k] for k in ("score", "lam", "ka2", "pos_tol", "pos_tol_inst",
+                                            "w_pos", "w_prof", "bg_cheb")})
     else:
-        ref_data = np.loadtxt(args.reference)
+        if len(_ref_list(args.reference)) > 1:
+            raise SystemExit("legacy scoring supports a single --reference; use --score v2 for several.")
+        ref_data = np.loadtxt(_ref_list(args.reference)[0])
         ref_data = ref_data[ref_data[:, 0] <= max_2theta]
         bg_val = args.bg_sub if args.bg_sub is not None else np.percentile(ref_data[:, 1], 5)
         ref_spec = XRDSpectrum(ref_data[:, 0], np.clip(ref_data[:, 1] - bg_val, 0, None), label="Reference/Experiment")
@@ -561,7 +598,7 @@ def run_regen(args):
 
 def _config_stamp(args):
     import json
-    keys = ["score", "wavelength", "max_2theta", "target_comp", "comp_dev", "max_thresh", "min_dist",
+    keys = ["reference", "score", "wavelength", "max_2theta", "target_comp", "comp_dev", "max_thresh", "min_dist",
             "sigma", "step_size", "pos_tol", "pos_tol_inst", "w_pos", "w_prof", "bg_cheb",
             "no_ka2", "no_fit_fwhm", "fwhm_uvw", "no_opt_scale", "peak_min_dist",
             "peak_prominence", "peak_height", "rwp_decimate", "seed_offset"]
@@ -571,10 +608,14 @@ def _config_stamp(args):
 def _read_ledger(path):
     """Parse a ledger: (done seeds, ok rows as heap tuples sans POSCAR, config stamp)."""
     done, ok_rows, stamp = set(), [], None
+    formula_col = 5  # multi-reference ledgers insert ref + per-ref columns
     with open(path) as f:
         for line in f:
             if line.startswith("# config:"):
                 stamp = line[len("# config:"):].strip()
+                continue
+            if line.startswith("# columns:") and " ref " in line:
+                formula_col = 7
                 continue
             if line.startswith("#") or not line.strip():
                 continue
@@ -583,9 +624,9 @@ def _read_ledger(path):
                 continue
             seed, status = int(parts[0]), parts[1]
             done.add(seed)
-            if status == "ok" and len(parts) >= 6:
+            if status == "ok" and len(parts) > formula_col:
                 ok_rows.append((float(parts[2]), seed, float(parts[3]), float(parts[4]),
-                                " ".join(parts[5:])))
+                                " ".join(parts[formula_col:])))
             elif status not in ("fail", "err") and len(parts) >= 5:
                 # pre-ledger-v2 row: "seed overall prof peak formula", no status
                 # column — those campaigns only logged successes, so restore them
@@ -706,7 +747,9 @@ def run_screen(args):
               f"in the ledger; {len(seeds)} to go.")
 
     n_total = len(seeds)
-    print(f"Screening {n_total} candidates from {args.input[0]} against {args.reference}")
+    ref_names = [r["name"] for r in cfg["refs"]] if args.score == "v2" else _ref_list(args.reference)
+    multi_ref = len(ref_names) > 1
+    print(f"Screening {n_total} candidates from {args.input[0]} against {', '.join(ref_names)}")
     print(f"Wavelength: {args.wavelength} A | max 2-theta: {cfg['max_2theta']:.2f} deg | "
           f"target: {cfg['target']} | workers: {nproc}")
 
@@ -727,7 +770,11 @@ def run_screen(args):
             if not resuming:
                 score_log.write("# rsfc screen ledger v2\n")
                 score_log.write(f"# config: {stamp}\n")
-                score_log.write(f"# columns: seed  status  overall  {lbl_a}  {lbl_b}  formula\n")
+                cols = f"seed  status  overall  {lbl_a}  {lbl_b}  formula" if not multi_ref \
+                    else f"seed  status  overall  {lbl_a}  {lbl_b}  ref  per_ref_overall  formula"
+                score_log.write(f"# columns: {cols}\n")
+                if multi_ref:
+                    score_log.write("# refs: " + " ".join(f"{i}={n}" for i, n in enumerate(ref_names)) + "\n")
 
             def handle(res):
                 state["done"] += 1
@@ -742,9 +789,14 @@ def run_screen(args):
                         with open(errors_path, "a") as ef:
                             ef.write(f"--- seed {seed}: {res[2]}\n{res[3]}\n")
                 else:
-                    _, seed, overall, prof, peak, formula, poscar = res
+                    seed, overall, prof, peak, formula, poscar = res[1:7]
                     push((overall, seed, prof, peak, formula, poscar))
-                    score_log.write(f"{seed:6d}  ok    {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
+                    if multi_ref:
+                        per_ref = ",".join(f"{s:.6f}" for s in res[8])
+                        score_log.write(f"{seed:6d}  ok    {overall:.6f}  {prof:.6f}  {peak:.6f}  "
+                                        f"{ref_names[res[7]]}  {per_ref}  {formula}\n")
+                    else:
+                        score_log.write(f"{seed:6d}  ok    {overall:.6f}  {prof:.6f}  {peak:.6f}  {formula}\n")
                 if state["done"] % 500 == 0 or state["done"] == n_total:
                     score_log.flush()
                     os.fsync(score_log.fileno())

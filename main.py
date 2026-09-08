@@ -10,7 +10,7 @@ import numpy as np
 import scoring
 from cli import CLIParser
 from io_utils import StructureIO, VasprunParser
-from screening import dyn_max_2theta, parse_min_dist, prepare_v2, resolve_instrument, run_regen, run_screen
+from screening import _ref_list, dyn_max_2theta, parse_min_dist, prepare_v2, resolve_instrument, run_regen, run_screen
 from structure_ops import StructureOps, StructureAnalyzer
 from pymatgen.analysis.diffraction.xrd import XRDCalculator
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
@@ -158,7 +158,7 @@ def main():
         avg_intensity = np.mean(all_intensities, axis=0)
 
         if getattr(args, 'reference', None):
-            ref_data = np.loadtxt(args.reference)
+            ref_data = np.loadtxt(_ref_list(args.reference)[0])
             ref_data = ref_data[ref_data[:, 0] <= max_2theta]
             # Auto-detect baseline using the 5th percentile if not provided by user
             bg_val = args.bg_sub if args.bg_sub is not None else np.percentile(ref_data[:, 1], 5)
@@ -179,8 +179,12 @@ def main():
             print("Error: --reference file required for compare_xrd.")
             return
 
+        ref_path = _ref_list(args.reference)[0]
+        if len(_ref_list(args.reference)) > 1:
+            print(f"xrd_compare uses one reference at a time; taking the first ({ref_path}).")
+
         print("+"+"-"*60+"+")
-        print(f"Comparing XRD patterns for {args.input[0]} against reference {args.reference} at {args.wavelength} A...")
+        print(f"Comparing XRD patterns for {args.input[0]} against reference {ref_path} at {args.wavelength} A...")
 
         max_2theta = dyn_max_2theta(args)
         print(f"Dynamic max 2-theta set to {max_2theta:.2f}°")
@@ -230,7 +234,7 @@ def main():
                 sim_spec.peaks_intensity = np.interp(tt_sticks, v2["grid_tt"],
                                                      calc_prof * (100.0 / max(calc_prof.max(), 1e-9)))
         else:
-            ref_data = np.loadtxt(args.reference)
+            ref_data = np.loadtxt(ref_path)
             ref_data = ref_data[ref_data[:, 0] <= max_2theta]
 
             # Auto-detect baseline using the 5th percentile if not provided by user
